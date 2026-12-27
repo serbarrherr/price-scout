@@ -101,3 +101,12 @@ Tests run offline. To check a parser against a page saved from a real store:
 ```sh
 cargo run --example parse_page -- <product-url> <page.html>
 ```
+
+## License
+
+Copyright (C) 2026 serbarrherr
+
+Licensed under the [GNU Affero General Public License](LICENSE), version 3 or
+later. You may use, modify and share this project, but if you distribute a
+modified version, or let others use it over a network, you must offer them its
+source code under the same license.

@@ -3,6 +3,7 @@ name = "price-scout-core"
 description = "Price types and store page parsing for Price Scout"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository.workspace = true
 publish = false
 
