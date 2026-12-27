@@ -14,6 +14,22 @@ pub enum Store {
 }
 
 impl Store {
+    /// Identifies the store a URL belongs to, rejecting anything that is not
+    /// plain https on one of the known hosts. Redirect targets must pass this
+    /// check before being followed.
+    pub fn from_url(url: &Url) -> Result<Self, UrlError> {
+        if url.scheme() != "https"
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(UrlError::Insecure);
+        }
+        url.host_str()
+            .and_then(Self::from_host)
+            .ok_or(UrlError::UnsupportedStore)
+    }
+
     fn from_host(host: &str) -> Option<Self> {
         match host.strip_prefix("www.").unwrap_or(host) {
             "amazon.es" => Some(Self::Amazon),
@@ -51,8 +67,7 @@ pub enum UrlError {
 /// A product URL that is safe to request.
 ///
 /// The server fetches URLs typed by users from inside a home network, so only
-/// exact hosts from a fixed list are accepted. Redirect targets must be parsed
-/// again before being followed.
+/// exact hosts from a fixed list are accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProductUrl {
     store: Store,
@@ -64,17 +79,7 @@ impl ProductUrl {
     /// product yields the same value.
     pub fn parse(input: &str) -> Result<Self, UrlError> {
         let mut url = Url::parse(input.trim()).map_err(|_| UrlError::Malformed)?;
-        if url.scheme() != "https"
-            || url.port().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(UrlError::Insecure);
-        }
-        let store = url
-            .host_str()
-            .and_then(Store::from_host)
-            .ok_or(UrlError::UnsupportedStore)?;
+        let store = Store::from_url(&url)?;
 
         if store == Store::Amazon {
             let path = format!("/dp/{}", asin(&url).ok_or(UrlError::NotAProduct)?);
@@ -89,6 +94,10 @@ impl ProductUrl {
 
     pub const fn store(&self) -> Store {
         self.store
+    }
+
+    pub const fn as_url(&self) -> &Url {
+        &self.url
     }
 
     pub fn as_str(&self) -> &str {
