@@ -1,0 +1,17 @@
+[package]
+name = "price-scout-core"
+description = "Price types and store page parsing for Price Scout"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+scraper = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
+
+[lints]
+workspace = true

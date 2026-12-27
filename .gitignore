@@ -8,3 +8,6 @@ __pycache__/
 # Editor archive
 .vscode/
 .idea/
+
+# Rust build output
+/target/
