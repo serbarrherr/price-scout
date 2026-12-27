@@ -1,0 +1,10 @@
+# Virtual enviroments
+venv/
+__pycache__/
+
+# Enviroment variables
+.env
+
+# Editor archive
+.vscode/
+.idea/
