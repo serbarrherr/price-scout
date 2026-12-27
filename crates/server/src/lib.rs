@@ -4,4 +4,5 @@
 pub mod config;
 pub mod db;
 pub mod fetch;
+pub mod monitor;
 pub mod notify;
