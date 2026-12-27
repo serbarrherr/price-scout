@@ -1,13 +1,12 @@
-# Virtual enviroments
-venv/
-__pycache__/
-
-# Enviroment variables
-.env
-
-# Editor archive
-.vscode/
-.idea/
-
 # Rust build output
 /target/
+
+# Local settings and data
+.env
+*.db
+*.db-shm
+*.db-wal
+
+# Editors
+.vscode/
+.idea/

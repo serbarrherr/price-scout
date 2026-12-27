@@ -1,17 +1,13 @@
-FROM python:3.11-slim
+FROM rust:1-slim-trixie AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --package price-scout-server
 
-WORKDIR /app
-
-# Instalar dependencias del sistema necesarias para compilar lxml si fuera necesario
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libxml2-dev \
-    libxslt-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY src/ ./src/
-
-CMD ["python", "src/main.py"]
+FROM debian:trixie-slim
+RUN useradd --system --uid 10001 scout && install -d -o scout /data
+COPY --from=build /src/target/release/price-scout-server /usr/local/bin/
+USER scout
+VOLUME /data
+ENV BIND_ADDRESS=0.0.0.0:8080 DATABASE_PATH=/data/price-scout.db
+EXPOSE 8080
+CMD ["price-scout-server"]
