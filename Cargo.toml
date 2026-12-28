@@ -12,3 +12,9 @@ repository = "https://github.com/serbarrherr/price-scout"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Hashing passwords is slow by design, and unbearable without optimizations.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

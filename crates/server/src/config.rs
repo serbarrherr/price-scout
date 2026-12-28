@@ -4,22 +4,18 @@ use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
 
 use thiserror::Error;
 
-const MIN_TOKEN_LENGTH: usize = 32;
 /// Checking more often would only get the server blocked by the stores.
 const MIN_INTERVAL_MINUTES: u64 = 30;
 
-// `Debug` is not derived on purpose: it holds a secret.
+#[derive(Debug)]
 pub struct Config {
     pub bind: SocketAddr,
     pub database: PathBuf,
-    pub api_token: String,
     pub check_interval: Duration,
 }
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum ConfigError {
-    #[error("{0} is not set")]
-    Missing(&'static str),
     #[error("{0} is not valid: {1}")]
     Invalid(&'static str, &'static str),
 }
@@ -31,15 +27,6 @@ impl Config {
 
     fn read(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let optional = |name| get(name).filter(|value| !value.trim().is_empty());
-        let required = |name| optional(name).ok_or(ConfigError::Missing(name));
-
-        let api_token = required("API_TOKEN")?;
-        if api_token.len() < MIN_TOKEN_LENGTH {
-            return Err(ConfigError::Invalid(
-                "API_TOKEN",
-                "use at least 32 characters",
-            ));
-        }
         let minutes = optional("CHECK_INTERVAL_MINUTES")
             .map_or(Ok(240), |value| value.parse())
             .ok()
@@ -58,7 +45,6 @@ impl Config {
             database: optional("DATABASE_PATH")
                 .unwrap_or_else(|| "price-scout.db".to_owned())
                 .into(),
-            api_token,
             check_interval: Duration::from_secs(minutes * 60),
         })
     }
@@ -68,12 +54,9 @@ impl Config {
 mod tests {
     use super::*;
 
-    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-
-    fn read(overrides: &[(&str, &str)]) -> Result<Config, ConfigError> {
-        let defaults = [("API_TOKEN", TOKEN)];
+    fn read(values: &[(&str, &str)]) -> Result<Config, ConfigError> {
         Config::read(|name| {
-            let mut values = overrides.iter().chain(&defaults);
+            let mut values = values.iter();
             values
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_owned())
@@ -88,10 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_or_unsafe_values() {
+    fn rejects_unsafe_values() {
         for (name, value) in [
-            ("API_TOKEN", ""),
-            ("API_TOKEN", "short"),
             ("CHECK_INTERVAL_MINUTES", "1"),
             ("CHECK_INTERVAL_MINUTES", "often"),
             ("BIND_ADDRESS", "localhost"),

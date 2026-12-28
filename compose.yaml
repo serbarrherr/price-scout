@@ -1,7 +1,7 @@
 services:
   server:
     image: ghcr.io/serbarrherr/price-scout:latest
-    env_file: .env
+    env_file: [{ path: .env, required: false }]
     # Reachable only from this machine. Tailscale takes it to the phone.
     ports: ["127.0.0.1:9929:9929"]
     volumes: ["server-data:/data"]

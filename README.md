@@ -52,32 +52,15 @@ Some decisions worth pointing out:
 You need Docker with Compose, on an x86-64 or ARM64 machine. There is no need to
 clone the repository.
 
-1. Download the Compose file and the settings template:
+1. Download the Compose file and start the server:
 
    ```sh
    mkdir price-scout && cd price-scout
    curl -fsSL https://raw.githubusercontent.com/serbarrherr/price-scout/main/compose.yaml -o compose.yaml
-   curl -fsSL https://raw.githubusercontent.com/serbarrherr/price-scout/main/.env.example -o .env
-   ```
-
-2. Generate the API token and start the server. The rest of `.env` works as is:
-
-   ```sh
-   sed -i "s/^API_TOKEN=.*/API_TOKEN=$(openssl rand -hex 32)/" .env
-   chmod 600 .env
    docker compose up -d
    ```
 
-3. Track a product:
-
-   ```sh
-   curl http://localhost:9929/api/products \
-     -H "Authorization: Bearer <API_TOKEN>" \
-     -H "Content-Type: application/json" \
-     -d '{"url": "https://www.amazon.es/dp/B00CWNMV4G"}'
-   ```
-
-4. The server only listens on its own machine. To reach it from your phone, share
+2. The server only listens on its own machine. To reach it from your phone, share
    it with your private [Tailscale](https://tailscale.com) network, which also
    provides HTTPS:
 
@@ -85,40 +68,71 @@ clone the repository.
    tailscale serve --bg 9929
    ```
 
-5. Install `price-scout.apk` from the
-   [releases page](https://github.com/serbarrherr/price-scout/releases), then enter the `https://….ts.net` address shown by that command and your
-   `API_TOKEN`.
+3. Install `price-scout.apk` from the
+   [releases page](https://github.com/serbarrherr/price-scout/releases) and enter
+   the `https://….ts.net` address shown by that command. The app notices that the
+   server is new and asks you to create the administrator. Do it right away: until
+   then, anyone on your private network could.
+
+The administrator creates the other users from the app. Each one gets a temporary
+password, which they have to change, and follows their own list of products.
+
+If the administrator forgets the password, this prints a temporary one:
+
+```sh
+docker compose exec server price-scout-server reset-admin
+```
+
+Settings are optional. To change them, save [`.env.example`](.env.example) as `.env`
+next to `compose.yaml`.
 
 To update, run `docker compose pull && docker compose up -d`.
 
 ## Security
 
 - **Network.** The server listens only on its own machine and is meant to be shared
-  through a private network, never exposed to the internet. Every route needs a
-  token of at least 32 characters, compared in constant time.
+  through a private network, never exposed to the internet.
+- **Accounts.** Only the administrator creates users. Passwords are hashed with
+  Argon2id, and repeated failures have to wait longer and longer. Wrong logins get
+  the same answer whether or not the user exists.
+- **Sessions.** Each device gets its own random token, of which the server keeps
+  only a hash. Sessions end after 90 days without use, or when the password or the
+  user's access changes.
 - **Untrusted pages.** Store pages are treated as hostile: size, time and redirects
   are limited, parsing cannot run away, and titles are stripped of hidden characters.
 - **Injection.** SQL queries are fixed at compile time and values are always bound.
   The interface never builds HTML from data, and a strict content security policy
   blocks any script that is not part of the app.
-- **App.** Only `https` servers are accepted. The token stays in the app's private
-  storage, out of backups, and links open only on supported stores.
+- **App.** Only `https` servers are accepted. The password is not saved, and the
+  session token stays in the app's private storage, out of backups, and links open only on supported stores.
 - **Container.** Runs as an unprivileged user on a read-only file system, without
   Linux capabilities and with memory and process limits.
 - **Dependencies.** Checked against the RustSec database on every change and weekly.
 
 ## API
 
-All routes except `/health` need the `Authorization: Bearer <API_TOKEN>` header.
+Routes need the `Authorization: Bearer <token>` header, with the token returned by
+`/api/login`. The exceptions are `/api/login`, `/api/setup` and `/health`.
 Prices are in euro cents, `null` meaning out of stock; times are Unix seconds.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/products` | List tracked products |
-| `POST` | `/api/products` | Track the product at `{"url": "..."}` |
-| `DELETE` | `/api/products/{id}` | Stop tracking a product |
+| `GET` | `/api/setup` | Whether the administrator is still to be created |
+| `POST` | `/api/setup` | Create it from `{"username": "...", "password": "..."}` and log in |
+| `POST` | `/api/login` | Log in, with the same body |
+| `POST` | `/api/logout` | Close the session |
+| `GET` | `/api/me` | Current user |
+| `PUT` | `/api/me/password` | Change the password: `{"current": "...", "new": "..."}` |
+| `GET` | `/api/products` | List the products you follow |
+| `POST` | `/api/products` | Follow the product at `{"url": "..."}` |
+| `DELETE` | `/api/products/{id}` | Stop following a product |
 | `GET` | `/api/products/{id}/history` | Price changes, oldest first |
 | `GET` | `/api/notifications?after={id}` | Notifications after a change; without `after`, only the current `last_id` |
+| `GET` | `/api/users` | Administrator only, like the rest below: list users |
+| `POST` | `/api/users` | Create `{"username": "..."}`, returning a temporary password |
+| `POST` | `/api/users/{id}/password` | Replace the password with a temporary one |
+| `PUT` | `/api/users/{id}/access` | Block or restore access: `{"active": false}` |
+| `DELETE` | `/api/users/{id}` | Delete a user |
 | `GET` | `/health` | Liveness check |
 
 ## Development

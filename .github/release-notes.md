@@ -1,7 +1,7 @@
 | File | What it is |
 |---|---|
 | `price-scout.apk` | App for Android 8 or later, 64-bit ARM |
-| `compose.yaml`, `env.example` | Server with Docker (recommended); save the second one as `.env` |
+| `compose.yaml`, `env.example` | Server with Docker (recommended) and its optional settings |
 | `price-scout-server-linux-*.tar.gz` | Server as a single static binary, for x86-64 and ARM64 |
 | `SHA256SUMS` | Checksums; verify with `sha256sum --check --ignore-missing SHA256SUMS` |
 

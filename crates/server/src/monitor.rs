@@ -120,6 +120,8 @@ mod tests {
             let url = ProductUrl::parse(url).unwrap();
             db.add(&url, &product, 0).await.unwrap();
         }
+        // Follows what was already there.
+        db.create_admin("ana", "hash", 0).await.unwrap();
         let monitor = Monitor {
             db,
             source: store.clone(),
@@ -137,7 +139,10 @@ mod tests {
             *store.cents.lock().unwrap() = Some(cents);
             monitor.tick().await.unwrap();
         }
-        assert_eq!(monitor.db.changes(Some(0)).await.unwrap().changes.len(), 1);
+        assert_eq!(
+            monitor.db.changes(1, Some(0)).await.unwrap().changes.len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -146,7 +151,7 @@ mod tests {
         monitor.tick().await.unwrap();
 
         assert_eq!(*store.requests.lock().unwrap(), 1);
-        for product in monitor.db.products().await.unwrap() {
+        for product in monitor.db.products(1).await.unwrap() {
             assert!(product.last_error.is_some());
             assert_eq!(product.price, Some(Price::from_cents(1_000)));
         }

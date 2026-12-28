@@ -1,23 +1,25 @@
-//! HTTP API used by the app. Everything but `/health` needs the API token.
+//! HTTP API used by the app. All but logging in and `/health` needs a session.
+
+mod accounts;
 
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get},
+    routing::{delete, get, post, put},
 };
 use price_scout_core::{Price, ProductUrl, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use subtle::ConstantTimeEq;
-use tracing::{error, warn};
+use tracing::error;
 
 use crate::{
-    db::{Database, PricePoint, TrackedProduct},
+    auth::{HashingError, Passwords, Throttle, hash_token},
+    db::{Database, PricePoint, TrackedProduct, User},
     fetch::ProductSource,
     monitor::unix_now,
     notification::Notification,
@@ -31,21 +33,48 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 struct Api {
     db: Database,
     source: Arc<dyn ProductSource>,
-    token: Arc<str>,
+    passwords: Passwords,
+    throttle: Arc<Throttle>,
 }
 
-pub fn router(db: Database, source: Arc<dyn ProductSource>, token: &str) -> Router {
+pub fn router(db: Database, source: Arc<dyn ProductSource>) -> Router {
     let api = Api {
         db,
         source,
-        token: token.into(),
+        passwords: Passwords::default(),
+        throttle: Arc::default(),
     };
-    Router::new()
+    let products = Router::new()
         .route("/api/products", get(list_products).post(add_product))
         .route("/api/products/{id}", delete(remove_product))
         .route("/api/products/{id}/history", get(product_history))
-        .route("/api/notifications", get(notifications))
-        .route_layer(middleware::from_fn_with_state(api.clone(), require_token))
+        .route("/api/notifications", get(notifications));
+    let users = Router::new()
+        .route(
+            "/api/users",
+            get(accounts::list_users).post(accounts::create_user),
+        )
+        .route("/api/users/{id}", delete(accounts::remove_user))
+        .route("/api/users/{id}/password", post(accounts::reset_password))
+        .route("/api/users/{id}/access", put(accounts::set_access))
+        .route_layer(middleware::from_fn(require_admin));
+
+    // Layers run from the last to the first: the session comes before the rest.
+    let private = products
+        .merge(users)
+        .route_layer(middleware::from_fn(require_own_password))
+        .route("/api/me", get(accounts::me))
+        .route("/api/me/password", put(accounts::change_password))
+        .route("/api/logout", post(accounts::log_out))
+        .route_layer(middleware::from_fn_with_state(api.clone(), require_session));
+    Router::new()
+        .route(
+            "/api/setup",
+            get(accounts::setup_status).post(accounts::setup),
+        )
+        .route("/api/login", post(accounts::log_in))
+        .merge(private)
+        .layer(middleware::from_fn(forbid_caching))
         .route("/health", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn(limit_time))
@@ -60,24 +89,74 @@ async fn limit_time(request: Request, next: Next) -> Response {
         })
 }
 
-async fn require_token(State(api): State<Api>, request: Request, next: Next) -> Response {
-    let authorized = request
+async fn forbid_caching(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let no_store = HeaderValue::from_static("no-store");
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, no_store);
+    response
+}
+
+/// Identifies the user, for the handlers and the checks that follow.
+async fn require_session(
+    State(api): State<Api>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let token = request
         .headers()
         .get(header::AUTHORIZATION)
-        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
-        // Constant time, so response times reveal nothing about the token.
-        .is_some_and(|token| token.ct_eq(api.token.as_bytes()).into());
-    if authorized {
-        let mut response = next.run(request).await;
-        let no_store = HeaderValue::from_static("no-store");
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, no_store);
-        response
-    } else {
-        warn!("rejected a request without a valid token");
-        ApiError(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(hash_token);
+    let user = match &token {
+        Some(token) => api.db.session_user(token, unix_now()).await?,
+        None => None,
+    };
+    let (Some(token), Some(user)) = (token, user) else {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "the session is over".into(),
+        ));
+    };
+    request.extensions_mut().insert(token);
+    request.extensions_mut().insert(user);
+    Ok(next.run(request).await)
+}
+
+/// A temporary password is only good for choosing another.
+async fn require_own_password(
+    Extension(user): Extension<User>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if user.must_change_password {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "the temporary password must be changed first".into(),
+        ));
     }
+    Ok(next.run(request).await)
+}
+
+async fn require_admin(
+    Extension(user): Extension<User>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if !user.is_admin {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "only for the administrator".into(),
+        ));
+    }
+    Ok(next.run(request).await)
+}
+
+fn read_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(body)| body)
+        .map_err(|error| ApiError(error.status(), error.body_text()))
 }
 
 #[derive(Serialize)]
@@ -105,8 +184,11 @@ impl From<TrackedProduct> for ProductView {
     }
 }
 
-async fn list_products(State(api): State<Api>) -> Result<Json<Vec<ProductView>>, ApiError> {
-    let products = api.db.products().await?;
+async fn list_products(
+    State(api): State<Api>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Vec<ProductView>>, ApiError> {
+    let products = api.db.products(user.id).await?;
     Ok(Json(products.into_iter().map(Into::into).collect()))
 }
 
@@ -115,33 +197,39 @@ struct NewProduct {
     url: String,
 }
 
-/// Tracks a product, answering 201 if it is new and 200 if it already was.
+/// Follows a product, answering 201 if it is new to the user and 200 if not.
 async fn add_product(
     State(api): State<Api>,
+    Extension(user): Extension<User>,
     body: Result<Json<NewProduct>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ProductView>), ApiError> {
-    let Json(body) = body.map_err(|error| ApiError(error.status(), error.body_text()))?;
-    let url = ProductUrl::parse(&body.url)
+    let url = ProductUrl::parse(&read_body(body)?.url)
         .map_err(|error| ApiError(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
-    if let Some(product) = api.db.find(&url).await? {
-        return Ok((StatusCode::OK, Json(product.into())));
+    let mut followed = api.db.follow(user.id, &url).await?;
+    if followed.is_none() {
+        let product = api
+            .source
+            .look_up(&url)
+            .await
+            .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error.to_string()))?;
+        api.db.add(&url, &product, unix_now()).await?;
+        followed = api.db.follow(user.id, &url).await?;
     }
-
-    let product = api
-        .source
-        .look_up(&url)
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error.to_string()))?;
-    api.db.add(&url, &product, unix_now()).await?;
-    let product = api.db.find(&url).await?.ok_or_else(ApiError::not_found)?;
-    Ok((StatusCode::CREATED, Json(product.into())))
+    let (product, new) = followed.ok_or_else(ApiError::not_found)?;
+    let status = if new {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(product.into())))
 }
 
 async fn remove_product(
     State(api): State<Api>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    if api.db.remove(id).await? {
+    if api.db.unfollow(user.id, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found())
@@ -150,9 +238,10 @@ async fn remove_product(
 
 async fn product_history(
     State(api): State<Api>,
+    Extension(user): Extension<User>,
     Path(id): Path<i64>,
 ) -> Result<Json<Vec<PricePoint>>, ApiError> {
-    let history = api.db.history(id).await?;
+    let history = api.db.history(user.id, id).await?;
     history.map(Json).ok_or_else(ApiError::not_found)
 }
 
@@ -172,9 +261,10 @@ struct Feed {
 /// so none is lost while a phone is offline and several can follow the feed.
 async fn notifications(
     State(api): State<Api>,
+    Extension(user): Extension<User>,
     Query(position): Query<FeedPosition>,
 ) -> Result<Json<Feed>, ApiError> {
-    let feed = api.db.changes(position.after).await?;
+    let feed = api.db.changes(user.id, position.after).await?;
     Ok(Json(Feed {
         last_id: feed.last_id,
         notifications: feed
@@ -201,6 +291,13 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+impl From<HashingError> for ApiError {
+    fn from(error: HashingError) -> Self {
+        error!(%error, "could not serve a request");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({ "error": self.1 }))).into_response()
@@ -218,7 +315,7 @@ mod tests {
     use super::*;
     use crate::fetch::LookupError;
 
-    const TOKEN: &str = "test-token";
+    const PASSWORD: &str = "a long password";
     const PC: &str = r#"{"url":"https://www.neobyte.es/pc-1.html?utm_source=x"}"#;
 
     struct FakeStore;
@@ -236,12 +333,46 @@ mod tests {
         }
     }
 
-    async fn app() -> Router {
-        app_with(Database::in_memory().await.unwrap())
+    fn credentials(name: &str, password: &str) -> String {
+        json!({ "username": name, "password": password }).to_string()
     }
 
-    fn app_with(db: Database) -> Router {
-        router(db, Arc::new(FakeStore), TOKEN)
+    /// A server with its administrator, called ana, and her session.
+    async fn app() -> (Router, Database, String) {
+        let db = Database::in_memory().await.unwrap();
+        let app = router(db.clone(), Arc::new(FakeStore));
+        let body = credentials("Ana", PASSWORD);
+        let (status, session) = call(&app, "POST", "/api/setup", "", &body).await;
+        assert_eq!(status, 201);
+        (app, db, text(&session["token"]))
+    }
+
+    /// Creates a user, who still has the temporary password. Returns their id,
+    /// that password and a session.
+    async fn new_user(app: &Router, admin: &str, name: &str) -> (i64, String, String) {
+        let body = json!({ "username": name }).to_string();
+        let (status, created) = call(app, "POST", "/api/users", admin, &body).await;
+        assert_eq!(status, 201);
+        let password = text(&created["password"]);
+        let token = log_in(app, name, &password).await.unwrap();
+        (created["user"]["id"].as_i64().unwrap(), password, token)
+    }
+
+    async fn log_in(app: &Router, name: &str, password: &str) -> Result<String, u16> {
+        let body = credentials(name, password);
+        let (status, session) = call(app, "POST", "/api/login", "", &body).await;
+        (status == 200)
+            .then(|| text(&session["token"]))
+            .ok_or(status)
+    }
+
+    async fn change_password(app: &Router, token: &str, current: &str, new: &str) -> u16 {
+        let body = json!({ "current": current, "new": new }).to_string();
+        call(app, "PUT", "/api/me/password", token, &body).await.0
+    }
+
+    fn text(value: &Value) -> String {
+        value.as_str().unwrap().to_owned()
     }
 
     async fn call(app: &Router, method: &str, path: &str, token: &str, body: &str) -> (u16, Value) {
@@ -260,69 +391,242 @@ mod tests {
 
     #[tokio::test]
     async fn manages_products() {
-        let app = app().await;
-        let (status, created) = call(&app, "POST", "/api/products", TOKEN, PC).await;
+        let (app, _, token) = app().await;
+        let (status, created) = call(&app, "POST", "/api/products", &token, PC).await;
         assert_eq!(status, 201);
         assert_eq!(created["store"], "neobyte");
         assert_eq!(created["url"], "https://www.neobyte.es/pc-1.html");
         assert_eq!(created["price_cents"], 119_890);
 
-        assert_eq!(call(&app, "POST", "/api/products", TOKEN, PC).await.0, 200);
-        let (_, list) = call(&app, "GET", "/api/products", TOKEN, "").await;
+        assert_eq!(call(&app, "POST", "/api/products", &token, PC).await.0, 200);
+        let (_, list) = call(&app, "GET", "/api/products", &token, "").await;
         assert_eq!(list, json!([created]));
 
         let path = format!("/api/products/{}", created["id"]);
-        let (_, history) = call(&app, "GET", &format!("{path}/history"), TOKEN, "").await;
+        let (_, history) = call(&app, "GET", &format!("{path}/history"), &token, "").await;
         assert_eq!(history[0]["price_cents"], 119_890);
 
-        assert_eq!(call(&app, "DELETE", &path, TOKEN, "").await.0, 204);
-        assert_eq!(call(&app, "DELETE", &path, TOKEN, "").await.0, 404);
+        assert_eq!(call(&app, "DELETE", &path, &token, "").await.0, 204);
+        assert_eq!(call(&app, "DELETE", &path, &token, "").await.0, 404);
     }
 
     #[tokio::test]
     async fn serves_notifications_from_where_the_app_left_off() {
-        let db = Database::in_memory().await.unwrap();
-        let app = app_with(db.clone());
-        call(&app, "POST", "/api/products", TOKEN, PC).await;
+        let (app, db, token) = app().await;
+        call(&app, "POST", "/api/products", &token, PC).await;
 
-        let (_, feed) = call(&app, "GET", "/api/notifications", TOKEN, "").await;
+        let (_, feed) = call(&app, "GET", "/api/notifications", &token, "").await;
         assert_eq!(feed["notifications"], json!([]));
 
-        let product = &db.products().await.unwrap()[0];
+        let product = &db.products(1).await.unwrap()[0];
         let price = Some(Price::from_cents(100_000));
         db.record_price(product, price, 0).await.unwrap();
 
         let path = format!("/api/notifications?after={}", feed["last_id"]);
-        let (_, feed) = call(&app, "GET", &path, TOKEN, "").await;
+        let (_, feed) = call(&app, "GET", &path, &token, "").await;
         assert_eq!(
             feed["notifications"][0]["title"],
             "Baja de precio en Neobyte"
         );
         let path = format!("/api/notifications?after={}", feed["last_id"]);
-        let (_, feed) = call(&app, "GET", &path, TOKEN, "").await;
+        let (_, feed) = call(&app, "GET", &path, &token, "").await;
         assert_eq!(feed["notifications"], json!([]));
     }
 
+    const PRODUCT_ROUTES: [(&str, &str); 5] = [
+        ("GET", "/api/products"),
+        ("POST", "/api/products"),
+        ("DELETE", "/api/products/1"),
+        ("GET", "/api/products/1/history"),
+        ("GET", "/api/notifications"),
+    ];
+    const ADMIN_ROUTES: [(&str, &str); 5] = [
+        ("GET", "/api/users"),
+        ("POST", "/api/users"),
+        ("DELETE", "/api/users/1"),
+        ("POST", "/api/users/1/password"),
+        ("PUT", "/api/users/1/access"),
+    ];
+    const OWN_ROUTES: [(&str, &str); 3] = [
+        ("GET", "/api/me"),
+        ("PUT", "/api/me/password"),
+        ("POST", "/api/logout"),
+    ];
+
     #[tokio::test]
-    async fn requires_the_token() {
-        let app = app().await;
-        for (method, path) in [
-            ("GET", "/api/products"),
-            ("POST", "/api/products"),
-            ("DELETE", "/api/products/1"),
-            ("GET", "/api/products/1/history"),
-            ("GET", "/api/notifications"),
-        ] {
-            for token in ["", "wrong", "test-token-and-more"] {
-                assert_eq!(call(&app, method, path, token, PC).await.0, 401, "{path}");
+    async fn requires_a_session() {
+        let (app, _, token) = app().await;
+        let routes = PRODUCT_ROUTES
+            .iter()
+            .chain(&ADMIN_ROUTES)
+            .chain(&OWN_ROUTES);
+        for (method, path) in routes {
+            for wrong in ["", "wrong", &token[1..], &format!("{token}0")] {
+                assert_eq!(call(&app, method, path, wrong, PC).await.0, 401, "{path}");
             }
         }
         assert_eq!(call(&app, "GET", "/health", "", "").await.0, 200);
     }
 
     #[tokio::test]
+    async fn the_administrator_is_created_only_once() {
+        let app = router(Database::in_memory().await.unwrap(), Arc::new(FakeStore));
+        let (_, status) = call(&app, "GET", "/api/setup", "", "").await;
+        assert_eq!(status, json!({ "needed": true }));
+        for (name, password) in [("ana", "too short"), ("a b", PASSWORD), ("", PASSWORD)] {
+            let body = credentials(name, password);
+            assert_eq!(call(&app, "POST", "/api/setup", "", &body).await.0, 422);
+        }
+
+        // Two people at once: only one can win.
+        let (ana, eve) = (credentials("ana", PASSWORD), credentials("eve", PASSWORD));
+        let (first, second) = tokio::join!(
+            call(&app, "POST", "/api/setup", "", &ana),
+            call(&app, "POST", "/api/setup", "", &eve),
+        );
+        let mut statuses = [first.0, second.0];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [201, 409]);
+        assert_eq!(call(&app, "POST", "/api/setup", "", &eve).await.0, 409);
+        let (_, status) = call(&app, "GET", "/api/setup", "", "").await;
+        assert_eq!(status, json!({ "needed": false }));
+    }
+
+    #[tokio::test]
+    async fn logs_in_and_out() {
+        let (app, _, setup) = app().await;
+        let token = log_in(&app, " ANA ", PASSWORD).await.unwrap();
+        let (_, me) = call(&app, "GET", "/api/me", &token, "").await;
+        assert_eq!(
+            (&me["name"], &me["is_admin"]),
+            (&json!("ana"), &json!(true))
+        );
+        assert_eq!(me.get("password_hash"), None);
+
+        assert_eq!(call(&app, "POST", "/api/logout", &token, "").await.0, 204);
+        assert_eq!(call(&app, "GET", "/api/me", &token, "").await.0, 401);
+        assert_eq!(call(&app, "GET", "/api/me", &setup, "").await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn wrong_logins_look_alike_and_are_slowed_down() {
+        let (app, _, _) = app().await;
+        let answer = |name| {
+            let (app, body) = (app.clone(), credentials(name, "wrong password"));
+            async move { call(&app, "POST", "/api/login", "", &body).await }
+        };
+        let wrong_password = answer("ana").await;
+        assert_eq!(wrong_password.0, 401);
+        assert_eq!(wrong_password, answer("nobody").await);
+        assert_eq!(wrong_password, answer("' OR 1=1 --").await);
+
+        // One attempt was used above. All at once, so none has time to recover.
+        let attempts = tokio::join!(
+            answer("ana"),
+            answer("ana"),
+            answer("ana"),
+            answer("ana"),
+            answer("ana"),
+        );
+        assert_eq!(attempts.3.0, 401);
+        assert_eq!(attempts.4.0, 429);
+    }
+
+    #[tokio::test]
+    async fn temporary_passwords_must_be_changed() {
+        let (app, _, admin) = app().await;
+        let (_, temporary, token) = new_user(&app, &admin, "bea").await;
+        for (method, path) in PRODUCT_ROUTES {
+            assert_eq!(call(&app, method, path, &token, PC).await.0, 403, "{path}");
+        }
+
+        let other_device = log_in(&app, "bea", &temporary).await.unwrap();
+        for (current, new) in [
+            ("wrong password", PASSWORD),
+            (temporary.as_str(), "short"),
+            (temporary.as_str(), temporary.as_str()),
+        ] {
+            assert_eq!(change_password(&app, &token, current, new).await, 422);
+        }
+        assert_eq!(
+            change_password(&app, &token, &temporary, PASSWORD).await,
+            204
+        );
+
+        assert_eq!(call(&app, "GET", "/api/products", &token, "").await.0, 200);
+        assert_eq!(call(&app, "GET", "/api/me", &other_device, "").await.0, 401);
+        assert_eq!(log_in(&app, "bea", &temporary).await, Err(401));
+        assert!(log_in(&app, "bea", PASSWORD).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_the_administrator_manages_users() {
+        let (app, _, admin) = app().await;
+        let (id, temporary, token) = new_user(&app, &admin, "bea").await;
+        change_password(&app, &token, &temporary, PASSWORD).await;
+        for (method, path) in ADMIN_ROUTES {
+            assert_eq!(
+                call(&app, method, path, &token, "{}").await.0,
+                403,
+                "{path}"
+            );
+        }
+
+        let (_, users) = call(&app, "GET", "/api/users", &admin, "").await;
+        assert_eq!(users[1]["name"], "bea");
+        let taken = r#"{"username":"BEA"}"#;
+        assert_eq!(call(&app, "POST", "/api/users", &admin, taken).await.0, 409);
+        // Nor can the administrator lock themselves out.
+        assert_eq!(
+            call(&app, "DELETE", "/api/users/1", &admin, "").await.0,
+            404
+        );
+
+        // Blocking closes the session and prevents another.
+        let access = format!("/api/users/{id}/access");
+        for (body, status) in [
+            (r#"{"active":false}"#, Err(401)),
+            (r#"{"active":true}"#, Ok(())),
+        ] {
+            assert_eq!(call(&app, "PUT", &access, &admin, body).await.0, 204);
+            assert_eq!(call(&app, "GET", "/api/me", &token, "").await.0, 401);
+            assert_eq!(log_in(&app, "bea", PASSWORD).await.map(|_| ()), status);
+        }
+
+        let path = format!("/api/users/{id}/password");
+        let (_, reset) = call(&app, "POST", &path, &admin, "").await;
+        assert_eq!(log_in(&app, "bea", PASSWORD).await, Err(401));
+        let token = log_in(&app, "bea", &text(&reset["password"]))
+            .await
+            .unwrap();
+
+        let path = format!("/api/users/{id}");
+        assert_eq!(call(&app, "DELETE", &path, &admin, "").await.0, 204);
+        assert_eq!(call(&app, "GET", "/api/me", &token, "").await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn users_cannot_reach_each_other_s_products() {
+        let (app, _, admin) = app().await;
+        let (_, temporary, bea) = new_user(&app, &admin, "bea").await;
+        change_password(&app, &bea, &temporary, PASSWORD).await;
+        let (_, product) = call(&app, "POST", "/api/products", &admin, PC).await;
+        let path = format!("/api/products/{}", product["id"]);
+
+        let (_, list) = call(&app, "GET", "/api/products", &bea, "").await;
+        assert_eq!(list, json!([]));
+        assert_eq!(call(&app, "DELETE", &path, &bea, "").await.0, 404);
+        let history = format!("{path}/history");
+        assert_eq!(call(&app, "GET", &history, &bea, "").await.0, 404);
+
+        assert_eq!(call(&app, "POST", "/api/products", &bea, PC).await.0, 201);
+        assert_eq!(call(&app, "DELETE", &path, &admin, "").await.0, 204);
+        assert_eq!(call(&app, "GET", &history, &bea, "").await.0, 200);
+    }
+
+    #[tokio::test]
     async fn explains_why_a_product_cannot_be_added() {
-        let app = app().await;
+        let (app, _, token) = app().await;
         for (body, expected) in [
             ("{}", 422),
             ("not json", 400),
@@ -330,7 +634,7 @@ mod tests {
             (r#"{"url":"https://www.pccomponentes.com/x"}"#, 422),
             (r#"{"url":"https://www.neobyte.es/missing.html"}"#, 502),
         ] {
-            let (status, answer) = call(&app, "POST", "/api/products", TOKEN, body).await;
+            let (status, answer) = call(&app, "POST", "/api/products", &token, body).await;
             assert_eq!(status, expected, "{body}");
             assert!(answer["error"].is_string(), "{body}");
         }

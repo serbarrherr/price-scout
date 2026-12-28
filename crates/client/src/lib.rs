@@ -17,7 +17,7 @@ pub enum ClientError {
     InvalidAddress,
     #[error("the address must start with https://")]
     InsecureAddress,
-    #[error("wrong token")]
+    #[error("the session is over")]
     Unauthorized,
     /// The server understood the request and explained why it failed.
     #[error("{0}")]
@@ -46,8 +46,31 @@ pub struct PricePoint {
     pub recorded_at: i64,
 }
 
-/// Validates a server address typed by the user. The token travels with every
-/// request, so unencrypted connections are not accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub is_admin: bool,
+    pub active: bool,
+    pub must_change_password: bool,
+}
+
+// `Debug` is not derived on purpose, here and below: they hold secrets.
+#[derive(Deserialize)]
+pub struct Session {
+    pub token: String,
+    pub user: User,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct NewUser {
+    pub user: User,
+    /// Temporary, for the administrator to hand over.
+    pub password: String,
+}
+
+/// Validates a server address typed by the user. Passwords and tokens travel to
+/// it, so unencrypted connections are not accepted.
 pub fn parse_address(input: &str) -> Result<Url, ClientError> {
     let input = input.trim();
     let url = if input.contains("://") {
@@ -66,25 +89,117 @@ pub fn parse_address(input: &str) -> Result<Url, ClientError> {
     url.join("/").map_err(|_| ClientError::InvalidAddress)
 }
 
-#[derive(Clone)]
-pub struct Client {
+/// A connection to a server, before logging in.
+pub struct Server {
     http: reqwest::Client,
-    server: Url,
-    token: String,
+    address: Url,
 }
 
-impl Client {
-    pub fn new(server: Url, token: &str) -> Result<Self, ClientError> {
+impl Server {
+    pub fn new(address: Url) -> Result<Self, ClientError> {
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .redirect(redirect::Policy::none())
             .build()
             .map_err(|_| ClientError::Unreachable)?;
-        Ok(Self {
-            http,
-            server,
-            token: token.trim().to_owned(),
+        Ok(Self { http, address })
+    }
+
+    /// Whether the server is new and still has no administrator.
+    pub async fn needs_setup(&self) -> Result<bool, ClientError> {
+        #[derive(Deserialize)]
+        struct Setup {
+            needed: bool,
+        }
+        let setup: Setup = read(self.request(Method::GET, "api/setup")?).await?;
+        Ok(setup.needed)
+    }
+
+    /// Creates the administrator and logs in.
+    pub async fn set_up(&self, username: &str, password: &str) -> Result<Session, ClientError> {
+        self.start_session("api/setup", username, password).await
+    }
+
+    pub async fn log_in(&self, username: &str, password: &str) -> Result<Session, ClientError> {
+        let session = self.start_session("api/login", username, password).await;
+        session.map_err(|error| match error {
+            ClientError::Unauthorized => {
+                ClientError::Rejected("wrong user name or password".to_owned())
+            }
+            other => other,
         })
+    }
+
+    async fn start_session(
+        &self,
+        path: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Session, ClientError> {
+        let body = json!({ "username": username, "password": password });
+        read(self.request(Method::POST, path)?.json(&body)).await
+    }
+
+    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ClientError> {
+        let url = self.address.join(path);
+        let url = url.map_err(|_| ClientError::InvalidAddress)?;
+        Ok(self.http.request(method, url))
+    }
+}
+
+/// A server on which a session is open.
+pub struct Client {
+    server: Server,
+    token: String,
+}
+
+impl Client {
+    pub fn new(address: Url, token: String) -> Result<Self, ClientError> {
+        let server = Server::new(address)?;
+        Ok(Self { server, token })
+    }
+
+    pub async fn log_out(&self) -> Result<(), ClientError> {
+        send(self.request(Method::POST, "api/logout")?).await?;
+        Ok(())
+    }
+
+    pub async fn change_password(&self, current: &str, new: &str) -> Result<(), ClientError> {
+        let request = self.request(Method::PUT, "api/me/password")?;
+        send(request.json(&json!({ "current": current, "new": new }))).await?;
+        Ok(())
+    }
+
+    /// Like the rest about users, only for the administrator.
+    pub async fn users(&self) -> Result<Vec<User>, ClientError> {
+        read(self.request(Method::GET, "api/users")?).await
+    }
+
+    pub async fn create_user(&self, username: &str) -> Result<NewUser, ClientError> {
+        let request = self.request(Method::POST, "api/users")?;
+        read(request.json(&json!({ "username": username }))).await
+    }
+
+    /// Returns the new temporary password.
+    pub async fn reset_password(&self, user_id: i64) -> Result<String, ClientError> {
+        #[derive(Deserialize)]
+        struct Reset {
+            password: String,
+        }
+        let path = format!("api/users/{user_id}/password");
+        let reset: Reset = read(self.request(Method::POST, &path)?).await?;
+        Ok(reset.password)
+    }
+
+    pub async fn set_access(&self, user_id: i64, active: bool) -> Result<(), ClientError> {
+        let request = self.request(Method::PUT, &format!("api/users/{user_id}/access"))?;
+        send(request.json(&json!({ "active": active }))).await?;
+        Ok(())
+    }
+
+    pub async fn remove_user(&self, user_id: i64) -> Result<(), ClientError> {
+        send(self.request(Method::DELETE, &format!("api/users/{user_id}"))?).await?;
+        Ok(())
     }
 
     pub async fn products(&self) -> Result<Vec<Product>, ClientError> {
@@ -107,11 +222,8 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ClientError> {
-        let url = self
-            .server
-            .join(path)
-            .map_err(|_| ClientError::InvalidAddress)?;
-        Ok(self.http.request(method, url).bearer_auth(&self.token))
+        let request = self.server.request(method, path)?;
+        Ok(request.bearer_auth(&self.token))
     }
 }
 
@@ -159,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_addresses_that_would_expose_the_token() {
+    fn rejects_addresses_that_would_expose_secrets() {
         for input in [
             "http://server",
             "ftp://server",
