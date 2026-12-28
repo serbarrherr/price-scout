@@ -47,18 +47,24 @@ Some decisions worth pointing out:
 
 ## Getting started
 
-You need Docker with Compose.
+You need Docker with Compose, on an x86-64 or ARM64 machine. There is no need to
+clone the repository.
 
-1. Create your settings, then fill in `API_TOKEN` and `NTFY_TOPIC`:
+1. Download the Compose file and the settings template:
 
    ```sh
-   cp .env.example .env
+   mkdir price-scout && cd price-scout
+   curl -fsSL https://raw.githubusercontent.com/serbarrherr/price-scout/main/compose.yaml -o compose.yaml
+   curl -fsSL https://raw.githubusercontent.com/serbarrherr/price-scout/main/.env.example -o .env
    ```
 
-2. Start the server and ntfy:
+2. Generate the secrets and start the server. The rest of `.env` works as is:
 
    ```sh
-   docker compose up -d --build
+   sed -i "s/^API_TOKEN=.*/API_TOKEN=$(openssl rand -hex 32)/
+           s/^NTFY_TOPIC=.*/NTFY_TOPIC=price-scout-$(openssl rand -hex 8)/" .env
+   chmod 600 .env
+   docker compose up -d
    ```
 
 3. In the ntfy app, subscribe to your topic on `http://<server-ip>:8090`.
@@ -71,6 +77,8 @@ You need Docker with Compose.
      -H "Content-Type: application/json" \
      -d '{"url": "https://www.amazon.es/dp/B00CWNMV4G"}'
    ```
+
+To update, run `docker compose pull && docker compose up -d`.
 
 Traffic is plain HTTP, meant for a trusted network. For access from outside, use
 a VPN such as WireGuard or Tailscale rather than opening ports on your router.
@@ -100,6 +108,13 @@ Tests run offline. To check a parser against a page saved from a real store:
 
 ```sh
 cargo run --example parse_page -- <product-url> <page.html>
+```
+
+To try local changes in a container, build the image under the name Compose uses:
+
+```sh
+docker build -t ghcr.io/serbarrherr/price-scout:latest .
+docker compose up -d
 ```
 
 ## License

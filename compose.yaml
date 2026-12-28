@@ -1,13 +1,13 @@
 services:
   server:
-    build: .
+    image: ghcr.io/serbarrherr/price-scout:latest
     env_file: .env
     ports: ["8080:8080"]
     volumes: ["server-data:/data"]
     restart: unless-stopped
 
   ntfy:
-    image: binwiederhier/ntfy
+    image: docker.io/binwiederhier/ntfy
     command: serve
     ports: ["8090:80"]
     volumes: ["ntfy-cache:/var/cache/ntfy"]
