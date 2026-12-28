@@ -113,3 +113,41 @@ fn json_ld_rejects_other_currencies_and_missing_data() {
         assert_eq!(parse_product(Store::Ldlc, &json_ld(data)), Err(error));
     }
 }
+
+#[test]
+fn titles_cannot_carry_hidden_or_endless_text() {
+    let page = |title: &str| {
+        json_ld(&format!(
+            r#"{{"@type":"Product","name":"{title}","offers":{{"priceCurrency":"EUR","price":5}}}}"#
+        ))
+    };
+    assert_eq!(
+        parse_product(Store::Ldlc, &page(r"PC\u202e\u0000\n<b>1</b>\u200b")),
+        product("PC <b>1</b>", Some(500))
+    );
+    let long = parse_product(Store::Ldlc, &page(&"a".repeat(100_000))).unwrap();
+    assert_eq!(long.title.len(), 300);
+    assert_eq!(
+        parse_product(Store::Ldlc, &page(r"\u202e")),
+        Err(ParseError::ProductNotFound)
+    );
+}
+
+#[test]
+fn hostile_pages_do_not_crash_the_parser() {
+    let nested_json = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    for html in [
+        "<div>".repeat(5_000),
+        "<b class='priceToPay'>".repeat(50_000),
+        json_ld(&nested_json),
+        "<".repeat(1_000_000),
+        "\0\u{fffd}<script type=\"application/ld+json\">".to_owned(),
+    ] {
+        for store in [Store::Amazon, Store::Ldlc] {
+            assert_eq!(
+                parse_product(store, &html),
+                Err(ParseError::ProductNotFound)
+            );
+        }
+    }
+}

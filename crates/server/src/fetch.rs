@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use price_scout_core::{ParseError, Product, ProductUrl, Store, UrlError, parse_product};
 use reqwest::{Client, StatusCode, header, redirect};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 use url::Url;
 
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; price-monitor)";
@@ -13,6 +14,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 5;
 /// Amazon pages take about 2.5 MB; anything far beyond that is not a product page.
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Bounds the memory in use, however many products are being added.
+const MAX_PARALLEL_LOOKUPS: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum LookupError {
@@ -32,6 +35,8 @@ pub enum LookupError {
     TooLarge,
     #[error(transparent)]
     Parse(#[from] ParseError),
+    #[error("the page could not be processed")]
+    Unprocessable,
 }
 
 impl LookupError {
@@ -49,6 +54,7 @@ pub trait ProductSource: Send + Sync {
 
 pub struct StoreClient {
     http: Client,
+    slots: Semaphore,
 }
 
 impl StoreClient {
@@ -66,7 +72,10 @@ impl StoreClient {
             // Redirects are followed by hand to validate every hop.
             .redirect(redirect::Policy::none())
             .build()?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            slots: Semaphore::new(MAX_PARALLEL_LOOKUPS),
+        })
     }
 
     async fn download(&self, product: &ProductUrl) -> Result<String, LookupError> {
@@ -102,12 +111,15 @@ impl StoreClient {
 #[async_trait]
 impl ProductSource for StoreClient {
     async fn look_up(&self, url: &ProductUrl) -> Result<Product, LookupError> {
+        // Fails only if the semaphore is closed, which never happens.
+        let _slot = self.slots.acquire().await;
         let html = self.download(url).await?;
         let store = url.store();
-        // Parsing megabytes of HTML would stall the async runtime.
+        // Parsing megabytes of HTML would stall the async runtime. Being a task of
+        // its own, a page that crashes the parser takes nothing else down.
         let product = tokio::task::spawn_blocking(move || parse_product(store, &html))
             .await
-            .expect("the parser does not panic")?;
+            .map_err(|_| LookupError::Unprocessable)??;
         Ok(product)
     }
 }

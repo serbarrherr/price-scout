@@ -124,11 +124,19 @@ const SELECT_CHANGES: &str = "
     WHERE previous_id IS NOT NULL AND changes.id > ?
     ORDER BY changes.id LIMIT ?";
 
-const SELECT_PRODUCT: &str = "
-    SELECT id, url, title, checked_at, last_error,
-           (SELECT price_cents FROM price_history
-            WHERE product_id = products.id ORDER BY id DESC LIMIT 1) AS price_cents
-    FROM products";
+/// Selects products with their latest price. Being a macro keeps every query a
+/// literal: `sqlx` rejects SQL assembled at run time, which rules out injection.
+macro_rules! select_products {
+    ($rest:literal) => {
+        concat!(
+            "SELECT id, url, title, checked_at, last_error,
+                    (SELECT price_cents FROM price_history
+                     WHERE product_id = products.id ORDER BY id DESC LIMIT 1) AS price_cents
+             FROM products ",
+            $rest
+        )
+    };
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -163,7 +171,7 @@ impl Database {
     }
 
     pub async fn products(&self) -> Result<Vec<TrackedProduct>, sqlx::Error> {
-        let rows: Vec<ProductRow> = sqlx::query_as(&format!("{SELECT_PRODUCT} ORDER BY id"))
+        let rows: Vec<ProductRow> = sqlx::query_as(select_products!("ORDER BY id"))
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter().map(TryInto::try_into).collect()
@@ -171,8 +179,8 @@ impl Database {
 
     /// Products not checked since `before`, the most outdated first.
     pub async fn products_due(&self, before: i64) -> Result<Vec<TrackedProduct>, sqlx::Error> {
-        let query = format!("{SELECT_PRODUCT} WHERE checked_at <= ? ORDER BY checked_at, id");
-        let rows: Vec<ProductRow> = sqlx::query_as(&query)
+        let query = select_products!("WHERE checked_at <= ? ORDER BY checked_at, id");
+        let rows: Vec<ProductRow> = sqlx::query_as(query)
             .bind(before)
             .fetch_all(&self.pool)
             .await?;
@@ -180,7 +188,7 @@ impl Database {
     }
 
     pub async fn find(&self, url: &ProductUrl) -> Result<Option<TrackedProduct>, sqlx::Error> {
-        let row: Option<ProductRow> = sqlx::query_as(&format!("{SELECT_PRODUCT} WHERE url = ?"))
+        let row: Option<ProductRow> = sqlx::query_as(select_products!("WHERE url = ?"))
             .bind(url.as_str())
             .fetch_optional(&self.pool)
             .await?;

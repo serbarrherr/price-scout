@@ -27,18 +27,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let listener = TcpListener::bind(config.bind).await?;
     info!(address = %config.bind, "listening");
-    let monitor = tokio::spawn(async move { monitor.run().await });
+    let mut monitor = tokio::spawn(async move { monitor.run().await });
 
     // Containers are stopped with SIGTERM, terminals with SIGINT.
     let mut terminate = signal(SignalKind::terminate())?;
-    axum::serve(listener, api::router(db, source, &config.api_token))
+    let server = axum::serve(listener, api::router(db, source, &config.api_token))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = tokio::signal::ctrl_c() => {}
             }
-        })
-        .await?;
+        });
+    tokio::select! {
+        result = server => result?,
+        // It never ends on its own. Without it the server would look healthy but
+        // check nothing, so exit and let the container restart.
+        _ = &mut monitor => return Err("price checks stopped unexpectedly".into()),
+    }
     monitor.abort();
     info!("stopped");
     Ok(())

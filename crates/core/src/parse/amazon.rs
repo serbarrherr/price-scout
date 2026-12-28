@@ -5,7 +5,7 @@ use crate::Price;
 
 /// Main price block. Amazon also shows per-unit, struck-through, subscription
 /// and related-product prices, so the search never leaves this element.
-const PRICE_TO_PAY: &str = "#corePriceDisplay_desktop_feature_div .priceToPay";
+const PRICE_BLOCK: &str = "#corePriceDisplay_desktop_feature_div";
 
 pub(super) fn parse(page: &Html) -> Result<Product, ParseError> {
     let first = |css: &str| page.select(&selector(css)).next();
@@ -18,7 +18,10 @@ pub(super) fn parse(page: &Html) -> Result<Product, ParseError> {
         .filter(|title| !title.is_empty())
         .ok_or(ParseError::ProductNotFound)?;
 
-    let price = match first(PRICE_TO_PAY) {
+    // Two simple searches, as a nested selector is slow on deeply nested pages.
+    let price_to_pay =
+        first(PRICE_BLOCK).and_then(|block| block.select(&selector(".priceToPay")).next());
+    let price = match price_to_pay {
         Some(element) => {
             let part = |css: &str| element.select(&selector(css)).next().map(text);
             // The whole part carries its own decimal separator: "11,".

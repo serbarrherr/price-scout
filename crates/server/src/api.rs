@@ -1,11 +1,11 @@
 //! HTTP API used by the app. Everything but `/health` needs the API token.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::JsonRejection},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get},
@@ -14,7 +14,7 @@ use price_scout_core::{Price, ProductUrl, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     db::{Database, PricePoint, TrackedProduct},
@@ -24,6 +24,8 @@ use crate::{
 };
 
 const MAX_BODY_BYTES: usize = 8 * 1024;
+/// Longer than visiting a store takes, so it only cuts off stalled clients.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Api {
@@ -46,7 +48,16 @@ pub fn router(db: Database, source: Arc<dyn ProductSource>, token: &str) -> Rout
         .route_layer(middleware::from_fn_with_state(api.clone(), require_token))
         .route("/health", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn(limit_time))
         .with_state(api)
+}
+
+async fn limit_time(request: Request, next: Next) -> Response {
+    tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
+        .await
+        .unwrap_or_else(|_| {
+            ApiError(StatusCode::REQUEST_TIMEOUT, "request timed out".into()).into_response()
+        })
 }
 
 async fn require_token(State(api): State<Api>, request: Request, next: Next) -> Response {
@@ -57,8 +68,14 @@ async fn require_token(State(api): State<Api>, request: Request, next: Next) -> 
         // Constant time, so response times reveal nothing about the token.
         .is_some_and(|token| token.ct_eq(api.token.as_bytes()).into());
     if authorized {
-        next.run(request).await
+        let mut response = next.run(request).await;
+        let no_store = HeaderValue::from_static("no-store");
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, no_store);
+        response
     } else {
+        warn!("rejected a request without a valid token");
         ApiError(StatusCode::UNAUTHORIZED, "missing or wrong token".into()).into_response()
     }
 }

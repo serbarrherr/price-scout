@@ -6,6 +6,16 @@ services:
     ports: ["127.0.0.1:9929:9929"]
     volumes: ["server-data:/data"]
     restart: unless-stopped
+    # The server only needs to write to its volume.
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "2" }
 
 volumes:
   server-data:
