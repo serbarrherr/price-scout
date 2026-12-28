@@ -104,7 +104,8 @@ To update, run `docker compose pull && docker compose up -d`.
   The interface never builds HTML from data, and a strict content security policy
   blocks any script that is not part of the app.
 - **App.** Only `https` servers are accepted. The password is not saved, and the
-  session token stays in the app's private storage, out of backups, and links open only on supported stores.
+  session token stays in the app's private storage, out of backups. Links open only
+  on supported stores.
 - **Container.** Runs as an unprivileged user on a read-only file system, without
   Linux capabilities and with memory and process limits.
 - **Dependencies.** Checked against the RustSec database on every change and weekly.
