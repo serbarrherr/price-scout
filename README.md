@@ -3,8 +3,8 @@
 Self-hosted price tracker written in Rust. A small server on your own network
 watches products in online stores and lets your phone know when a price changes.
 
-> **Status:** the server is working. The Android app is under development; until
-> then, products are managed through the HTTP API.
+> **Status:** the server is ready to use. The Android app is in testing and has
+> to be built from source.
 
 ## Supported stores
 
@@ -28,6 +28,8 @@ made to get around their protections.
 |---|---|
 | [`crates/core`](crates/core) | Prices, supported stores and page parsing. No I/O. |
 | [`crates/server`](crates/server) | Scheduler, storage and HTTP API. |
+| [`crates/client`](crates/client) | API client, tested against the real server. |
+| [`app`](app) | Android app: [Tauri](https://tauri.app) interface and a native worker for notifications. |
 
 Some decisions worth pointing out:
 
@@ -38,6 +40,8 @@ Some decisions worth pointing out:
 - **No lost notifications.** The app asks for everything after the last change it
   saw, so nothing is missed while the phone is offline. No third-party push
   service is involved.
+- **Light on the battery.** Prices change a few times a day at most, so the app
+  asks every 15 minutes or so instead of keeping a connection open.
 - **Safe fetching.** The server requests URLs supplied by users from inside a
   home network, so only an allowlist of store hosts is accepted, and every
   redirect is checked against it.
@@ -82,6 +86,9 @@ clone the repository.
    tailscale serve --bg 9929
    ```
 
+5. In the app, enter the `https://….ts.net` address shown by that command and your
+   `API_TOKEN`.
+
 To update, run `docker compose pull && docker compose up -d`.
 
 ## API
@@ -117,6 +124,18 @@ To try local changes in a container, build the image under the name Compose uses
 ```sh
 docker build -t ghcr.io/serbarrherr/price-scout:latest .
 docker compose up -d
+```
+
+### Android app
+
+Besides Rust, it needs a JDK (17 or later), the Android SDK and NDK, and the Tauri
+command-line tool (`cargo install tauri-cli`). With `ANDROID_HOME` and `NDK_HOME`
+set:
+
+```sh
+rustup target add aarch64-linux-android
+cd app
+cargo tauri android build --debug --apk --target aarch64
 ```
 
 ## License

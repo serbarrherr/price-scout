@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>Price Scout</title>
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main id="screen"></main>
+    <p id="notice" role="status" hidden></p>
+
+    <template id="connect-screen">
+      <h1>Conecta con tu servidor</h1>
+      <form>
+        <label>Dirección
+          <input name="address" inputmode="url" autocapitalize="off" autocomplete="off"
+                 spellcheck="false" placeholder="equipo.tu-red.ts.net" required>
+        </label>
+        <label>Token
+          <input name="token" type="password" autocomplete="off" required>
+          <small>El valor de API_TOKEN en el archivo .env del servidor.</small>
+        </label>
+        <button class="primary">Conectar</button>
+      </form>
+    </template>
+
+    <template id="list-screen">
+      <header>
+        <h1>Productos</h1>
+        <button class="quiet" data-action="refresh">Actualizar</button>
+      </header>
+      <form class="add">
+        <label>Enlace del producto
+          <input name="url" type="url" inputmode="url" autocomplete="off" placeholder="https://…" required>
+          <small>Amazon.es, LDLC, MediaMarkt o Neobyte.</small>
+        </label>
+        <button class="primary">Seguir precio</button>
+      </form>
+      <ul class="products"></ul>
+      <p class="empty" hidden>Aún no sigues ningún producto. Pega un enlace para empezar.</p>
+      <footer>
+        <span data-field="server"></span>
+        <button class="quiet" data-action="disconnect">Desconectar</button>
+      </footer>
+    </template>
+
+    <template id="product-row">
+      <li><a>
+        <span class="title"></span>
+        <span class="price"></span>
+        <span class="detail"></span>
+      </a></li>
+    </template>
+
+    <template id="detail-screen">
+      <header><a class="quiet" href="#/">‹ Productos</a></header>
+      <h1 data-field="title"></h1>
+      <p class="headline" data-field="price"></p>
+      <p class="detail" data-field="status"></p>
+      <figure class="chart"></figure>
+      <h2>Cambios de precio</h2>
+      <table><tbody></tbody></table>
+      <div class="actions">
+        <button class="primary" data-action="open">Ver en la tienda</button>
+        <button class="danger" data-action="remove">Dejar de seguir</button>
+      </div>
+    </template>
+  </body>
+</html>
