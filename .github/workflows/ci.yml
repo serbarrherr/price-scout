@@ -33,6 +33,15 @@ jobs:
       - run: cargo audit
       - run: cargo audit --file app/src-tauri/Cargo.lock
 
+  # Built like a release but left unsigned, so that pull requests never need the key.
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/android
+      - run: cargo tauri android build --apk --target aarch64 --ci
+        working-directory: app
+
   # Built on native runners, since compiling Rust under emulation is very slow.
   image:
     needs: [rust, audit]

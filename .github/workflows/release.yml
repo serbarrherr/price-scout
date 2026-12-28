@@ -38,18 +38,9 @@ jobs:
 
   app:
     runs-on: ubuntu-latest
-    env:
-      NDK: 28.2.13676358
-      BUILD_TOOLS: 36.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install the toolchain
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-37.0" "build-tools;$BUILD_TOOLS" "ndk;$NDK"
-          rustup toolchain install stable --profile minimal --target aarch64-linux-android
-          rustup default stable
-          cargo install tauri-cli --version 2.13.1 --locked
+      - uses: ./.github/actions/android
       - name: Load the signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -63,7 +54,7 @@ jobs:
           done
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
-          if ! "$JAVA_HOME_21_X64/bin/keytool" -list -storetype PKCS12 -alias price-scout \
+          if ! "$JAVA_HOME/bin/keytool" -list -storetype PKCS12 -alias price-scout \
             -keystore "$RUNNER_TEMP/release.jks" -storepass:env PASSWORD > /dev/null; then
             echo "::error::The signing key cannot be opened with the given password"
             exit 1
@@ -72,15 +63,12 @@ jobs:
             > app/src-tauri/gen/android/keystore.properties
       - name: Build
         working-directory: app
-        run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_HOME/ndk/$NDK"
-          cargo tauri android build --apk --target aarch64 --ci
+        run: cargo tauri android build --apk --target aarch64 --ci
       - name: Check that it is signed and not debuggable
         run: |
-          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           cp app/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk price-scout.apk
-          "$tools/apksigner" verify --print-certs price-scout.apk
-          ! "$tools/aapt2" dump badging price-scout.apk | grep application-debuggable
+          "$BUILD_TOOLS/apksigner" verify --print-certs price-scout.apk
+          ! "$BUILD_TOOLS/aapt2" dump badging price-scout.apk | grep application-debuggable
       - name: Delete the signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks" app/src-tauri/gen/android/keystore.properties
