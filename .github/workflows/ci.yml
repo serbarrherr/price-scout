@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Vulnerabilities are also found in code that has not changed.
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -15,16 +18,24 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: rustup default stable
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit
+      - run: cargo audit --file app/src-tauri/Cargo.lock
+
   # Built on native runners, since compiling Rust under emulation is very slow.
   image:
-    needs: rust
+    needs: [rust, audit]
     strategy:
       matrix:
         include:
@@ -39,7 +50,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build --tag "$IMAGE:$GITHUB_SHA-$ARCH" .
       - name: Push
         if: github.event_name == 'push'

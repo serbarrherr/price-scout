@@ -3,8 +3,7 @@
 Self-hosted price tracker written in Rust. A small server on your own network
 watches products in online stores and lets your phone know when a price changes.
 
-> **Status:** the server is ready to use. The Android app is in testing and has
-> to be built from source.
+> **Status:** the server is ready to use. The Android app is in testing.
 
 ## Supported stores
 
@@ -86,10 +85,27 @@ clone the repository.
    tailscale serve --bg 9929
    ```
 
-5. In the app, enter the `https://….ts.net` address shown by that command and your
+5. Install `price-scout.apk` from the
+   [releases page](https://github.com/serbarrherr/price-scout/releases), then enter the `https://….ts.net` address shown by that command and your
    `API_TOKEN`.
 
 To update, run `docker compose pull && docker compose up -d`.
+
+## Security
+
+- **Network.** The server listens only on its own machine and is meant to be shared
+  through a private network, never exposed to the internet. Every route needs a
+  token of at least 32 characters, compared in constant time.
+- **Untrusted pages.** Store pages are treated as hostile: size, time and redirects
+  are limited, parsing cannot run away, and titles are stripped of hidden characters.
+- **Injection.** SQL queries are fixed at compile time and values are always bound.
+  The interface never builds HTML from data, and a strict content security policy
+  blocks any script that is not part of the app.
+- **App.** Only `https` servers are accepted. The token stays in the app's private
+  storage, out of backups, and links open only on supported stores.
+- **Container.** Runs as an unprivileged user on a read-only file system, without
+  Linux capabilities and with memory and process limits.
+- **Dependencies.** Checked against the RustSec database on every change and weekly.
 
 ## API
 
