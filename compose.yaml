@@ -2,19 +2,10 @@ services:
   server:
     image: ghcr.io/serbarrherr/price-scout:latest
     env_file: .env
-    ports: ["8080:8080"]
+    # Reachable only from this machine. Tailscale takes it to the phone.
+    ports: ["127.0.0.1:9929:9929"]
     volumes: ["server-data:/data"]
-    restart: unless-stopped
-
-  ntfy:
-    image: docker.io/binwiederhier/ntfy
-    command: serve
-    ports: ["8090:80"]
-    volumes: ["ntfy-cache:/var/cache/ntfy"]
-    environment:
-      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
     restart: unless-stopped
 
 volumes:
   server-data:
-  ntfy-cache:

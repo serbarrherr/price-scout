@@ -1,8 +1,6 @@
 use std::{error::Error, sync::Arc};
 
-use price_scout_server::{
-    api, config::Config, db::Database, fetch::StoreClient, monitor::Monitor, notify::NtfyClient,
-};
+use price_scout_server::{api, config::Config, db::Database, fetch::StoreClient, monitor::Monitor};
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
@@ -24,7 +22,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let monitor = Monitor {
         db: db.clone(),
         source: source.clone(),
-        notifier: Arc::new(NtfyClient::new(config.ntfy)?),
         interval: config.check_interval,
     };
 

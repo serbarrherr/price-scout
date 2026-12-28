@@ -1,12 +1,10 @@
 # Price Scout
 
 Self-hosted price tracker written in Rust. A small server on your own network
-watches products in online stores and sends a push notification to your phone
-when a price changes.
+watches products in online stores and lets your phone know when a price changes.
 
-> **Status:** the server is working. The Android app is the next step; until
-> then, products are managed through the HTTP API and notifications arrive in
-> the [ntfy](https://ntfy.sh) app.
+> **Status:** the server is working. The Android app is under development; until
+> then, products are managed through the HTTP API.
 
 ## Supported stores
 
@@ -21,7 +19,7 @@ made to get around their protections.
 ## How it works
 
 ```text
- stores ◄── every few hours ── server ── price changed ──► ntfy ──► phone
+ stores ◄── every few hours ── server ◄── Tailscale ── Android app
                                  │
                               SQLite
 ```
@@ -29,7 +27,7 @@ made to get around their protections.
 | Crate | Purpose |
 |---|---|
 | [`crates/core`](crates/core) | Prices, supported stores and page parsing. No I/O. |
-| [`crates/server`](crates/server) | Scheduler, storage, notifications and HTTP API. |
+| [`crates/server`](crates/server) | Scheduler, storage and HTTP API. |
 
 Some decisions worth pointing out:
 
@@ -37,8 +35,9 @@ Some decisions worth pointing out:
   price change.
 - **No false alarms.** A blocked request or a redesigned page is recorded as a
   failed check. It never overwrites the last known price.
-- **No lost notifications.** Each price change is saved in the same transaction
-  as its notification, which stays queued until ntfy accepts it.
+- **No lost notifications.** The app asks for everything after the last change it
+  saw, so nothing is missed while the phone is offline. No third-party push
+  service is involved.
 - **Safe fetching.** The server requests URLs supplied by users from inside a
   home network, so only an allowlist of store hosts is accepted, and every
   redirect is checked against it.
@@ -58,30 +57,32 @@ clone the repository.
    curl -fsSL https://raw.githubusercontent.com/serbarrherr/price-scout/main/.env.example -o .env
    ```
 
-2. Generate the secrets and start the server. The rest of `.env` works as is:
+2. Generate the API token and start the server. The rest of `.env` works as is:
 
    ```sh
-   sed -i "s/^API_TOKEN=.*/API_TOKEN=$(openssl rand -hex 32)/
-           s/^NTFY_TOPIC=.*/NTFY_TOPIC=price-scout-$(openssl rand -hex 8)/" .env
+   sed -i "s/^API_TOKEN=.*/API_TOKEN=$(openssl rand -hex 32)/" .env
    chmod 600 .env
    docker compose up -d
    ```
 
-3. In the ntfy app, subscribe to your topic on `http://<server-ip>:8090`.
-
-4. Track a product:
+3. Track a product:
 
    ```sh
-   curl http://<server-ip>:8080/api/products \
+   curl http://localhost:9929/api/products \
      -H "Authorization: Bearer <API_TOKEN>" \
      -H "Content-Type: application/json" \
      -d '{"url": "https://www.amazon.es/dp/B00CWNMV4G"}'
    ```
 
-To update, run `docker compose pull && docker compose up -d`.
+4. The server only listens on its own machine. To reach it from your phone, share
+   it with your private [Tailscale](https://tailscale.com) network, which also
+   provides HTTPS:
 
-Traffic is plain HTTP, meant for a trusted network. For access from outside, use
-a VPN such as WireGuard or Tailscale rather than opening ports on your router.
+   ```sh
+   tailscale serve --bg 9929
+   ```
+
+To update, run `docker compose pull && docker compose up -d`.
 
 ## API
 
@@ -94,6 +95,7 @@ Prices are in euro cents, `null` meaning out of stock; times are Unix seconds.
 | `POST` | `/api/products` | Track the product at `{"url": "..."}` |
 | `DELETE` | `/api/products/{id}` | Stop tracking a product |
 | `GET` | `/api/products/{id}/history` | Price changes, oldest first |
+| `GET` | `/api/notifications?after={id}` | Notifications after a change; without `after`, only the current `last_id` |
 | `GET` | `/health` | Liveness check |
 
 ## Development

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::JsonRejection},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -20,6 +20,7 @@ use crate::{
     db::{Database, PricePoint, TrackedProduct},
     fetch::ProductSource,
     monitor::unix_now,
+    notification::Notification,
 };
 
 const MAX_BODY_BYTES: usize = 8 * 1024;
@@ -41,6 +42,7 @@ pub fn router(db: Database, source: Arc<dyn ProductSource>, token: &str) -> Rout
         .route("/api/products", get(list_products).post(add_product))
         .route("/api/products/{id}", delete(remove_product))
         .route("/api/products/{id}/history", get(product_history))
+        .route("/api/notifications", get(notifications))
         .route_layer(middleware::from_fn_with_state(api.clone(), require_token))
         .route("/health", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -137,6 +139,35 @@ async fn product_history(
     history.map(Json).ok_or_else(ApiError::not_found)
 }
 
+#[derive(Deserialize)]
+struct FeedPosition {
+    after: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct Feed {
+    /// Value of `after` for the next request.
+    last_id: i64,
+    notifications: Vec<Notification>,
+}
+
+/// Notifications the app has not seen yet. Each device keeps its own position,
+/// so none is lost while a phone is offline and several can follow the feed.
+async fn notifications(
+    State(api): State<Api>,
+    Query(position): Query<FeedPosition>,
+) -> Result<Json<Feed>, ApiError> {
+    let feed = api.db.changes(position.after).await?;
+    Ok(Json(Feed {
+        last_id: feed.last_id,
+        notifications: feed
+            .changes
+            .iter()
+            .filter_map(Notification::for_change)
+            .collect(),
+    }))
+}
+
 struct ApiError(StatusCode, String);
 
 impl ApiError {
@@ -189,11 +220,11 @@ mod tests {
     }
 
     async fn app() -> Router {
-        router(
-            Database::in_memory().await.unwrap(),
-            Arc::new(FakeStore),
-            TOKEN,
-        )
+        app_with(Database::in_memory().await.unwrap())
+    }
+
+    fn app_with(db: Database) -> Router {
+        router(db, Arc::new(FakeStore), TOKEN)
     }
 
     async fn call(app: &Router, method: &str, path: &str, token: &str, body: &str) -> (u16, Value) {
@@ -232,6 +263,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serves_notifications_from_where_the_app_left_off() {
+        let db = Database::in_memory().await.unwrap();
+        let app = app_with(db.clone());
+        call(&app, "POST", "/api/products", TOKEN, PC).await;
+
+        let (_, feed) = call(&app, "GET", "/api/notifications", TOKEN, "").await;
+        assert_eq!(feed["notifications"], json!([]));
+
+        let product = &db.products().await.unwrap()[0];
+        let price = Some(Price::from_cents(100_000));
+        db.record_price(product, price, 0).await.unwrap();
+
+        let path = format!("/api/notifications?after={}", feed["last_id"]);
+        let (_, feed) = call(&app, "GET", &path, TOKEN, "").await;
+        assert_eq!(
+            feed["notifications"][0]["title"],
+            "Baja de precio en Neobyte"
+        );
+        let path = format!("/api/notifications?after={}", feed["last_id"]);
+        let (_, feed) = call(&app, "GET", &path, TOKEN, "").await;
+        assert_eq!(feed["notifications"], json!([]));
+    }
+
+    #[tokio::test]
     async fn requires_the_token() {
         let app = app().await;
         for (method, path) in [
@@ -239,6 +294,7 @@ mod tests {
             ("POST", "/api/products"),
             ("DELETE", "/api/products/1"),
             ("GET", "/api/products/1/history"),
+            ("GET", "/api/notifications"),
         ] {
             for token in ["", "wrong", "test-token-and-more"] {
                 assert_eq!(call(&app, method, path, token, PC).await.0, 401, "{path}");

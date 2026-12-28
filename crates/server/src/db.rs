@@ -1,4 +1,4 @@
-//! SQLite storage for products, their price history and pending notifications.
+//! SQLite storage for products and their price history.
 
 use std::{path::Path, time::Duration};
 
@@ -8,8 +8,6 @@ use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
-
-use crate::notify::Message;
 
 /// A product with its latest known price. Times are Unix seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +32,46 @@ impl TrackedProduct {
 pub struct PricePoint {
     pub price_cents: Option<Price>,
     pub recorded_at: i64,
+}
+
+/// A price that differs from the one before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub id: i64,
+    pub url: ProductUrl,
+    pub title: String,
+    pub old: Option<Price>,
+    pub new: Option<Price>,
+}
+
+/// Changes after a given point. Asking again from `last_id` continues the feed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Changes {
+    pub last_id: i64,
+    pub changes: Vec<Change>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ChangeRow {
+    id: i64,
+    url: String,
+    title: String,
+    old_cents: Option<i64>,
+    new_cents: Option<i64>,
+}
+
+impl TryFrom<ChangeRow> for Change {
+    type Error = sqlx::Error;
+
+    fn try_from(row: ChangeRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: row.id,
+            url: ProductUrl::parse(&row.url).map_err(decode)?,
+            title: row.title,
+            old: row.old_cents.map(price_from_sql).transpose()?,
+            new: row.new_cents.map(price_from_sql).transpose()?,
+        })
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -72,6 +110,19 @@ fn price_from_sql(cents: i64) -> Result<Price, sqlx::Error> {
 fn price_to_sql(price: Price) -> Result<i64, sqlx::Error> {
     i64::try_from(price.cents()).map_err(|error| sqlx::Error::Encode(Box::new(error)))
 }
+
+const MAX_CHANGES: usize = 100;
+
+const SELECT_CHANGES: &str = "
+    SELECT changes.id, url, title, old_cents, new_cents
+    FROM (SELECT id, product_id, price_cents AS new_cents,
+                 LAG(price_cents) OVER by_product AS old_cents,
+                 LAG(id) OVER by_product AS previous_id
+          FROM price_history
+          WINDOW by_product AS (PARTITION BY product_id ORDER BY id)) AS changes
+    JOIN products ON products.id = product_id
+    WHERE previous_id IS NOT NULL AND changes.id > ?
+    ORDER BY changes.id LIMIT ?";
 
 const SELECT_PRODUCT: &str = "
     SELECT id, url, title, checked_at, last_error,
@@ -192,13 +243,11 @@ impl Database {
             .map(Some)
     }
 
-    /// Saves a successful check. A new price and its notification are stored
-    /// together, so a crash cannot leave one without the other.
+    /// Saves a successful check, extending the history if the price changed.
     pub async fn record_price(
         &self,
         product: &TrackedProduct,
         price: Option<Price>,
-        message: Option<&Message>,
         now: i64,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
@@ -216,15 +265,6 @@ impl Database {
             let price = price.map(price_to_sql).transpose()?;
             insert_price(&mut tx, product.id, price, now).await?;
         }
-        if let Some(message) = message {
-            let message = serde_json::to_string(message)
-                .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-            sqlx::query("INSERT INTO outbox (product_id, message) VALUES (?, ?)")
-                .bind(product.id)
-                .bind(message)
-                .execute(&mut *tx)
-                .await?;
-        }
         tx.commit().await
     }
 
@@ -239,21 +279,37 @@ impl Database {
         Ok(())
     }
 
-    pub async fn pending_messages(&self) -> Result<Vec<(i64, Message)>, sqlx::Error> {
-        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, message FROM outbox ORDER BY id")
-            .fetch_all(&self.pool)
+    /// Changes recorded after `after`, oldest first. Without a starting point it
+    /// returns no changes, only the point from which to follow new ones.
+    pub async fn changes(&self, after: Option<i64>) -> Result<Changes, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let newest: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'price_history'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        // A point in the future comes from another database, such as one that
+        // was deleted and created again. Start over instead of going silent.
+        let Some(after) = after.filter(|after| *after <= newest) else {
+            return Ok(Changes {
+                last_id: newest,
+                changes: Vec::new(),
+            });
+        };
+        let rows: Vec<ChangeRow> = sqlx::query_as(SELECT_CHANGES)
+            .bind(after)
+            .bind(i64::try_from(MAX_CHANGES).unwrap_or(i64::MAX))
+            .fetch_all(&mut *tx)
             .await?;
-        rows.into_iter()
-            .map(|(id, message)| Ok((id, serde_json::from_str(&message).map_err(decode)?)))
-            .collect()
-    }
-
-    pub async fn mark_delivered(&self, message_id: i64) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM outbox WHERE id = ?")
-            .bind(message_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        let changes: Vec<Change> = rows
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<_, _>>()?;
+        let last_id = match changes.last() {
+            Some(last) if changes.len() == MAX_CHANGES => last.id,
+            _ => newest,
+        };
+        Ok(Changes { last_id, changes })
     }
 }
 
@@ -302,10 +358,8 @@ mod tests {
         let (db, product) = with_product(1_000).await;
         assert_eq!(product.checked_at, 100);
 
-        db.record_price(&product, product.price, None, 300)
-            .await
-            .unwrap();
-        db.record_price(&product, None, None, 400).await.unwrap();
+        db.record_price(&product, product.price, 300).await.unwrap();
+        db.record_price(&product, None, 400).await.unwrap();
 
         assert_eq!(
             prices(db.history(product.id).await.unwrap()),
@@ -331,19 +385,67 @@ mod tests {
     async fn removing_a_product_removes_everything_about_it() {
         let (db, product) = with_product(1_000).await;
         let price = Some(Price::from_cents(900));
-        let message = Message::for_change(&product, price);
-        db.record_price(&product, price, message.as_ref(), 300)
-            .await
-            .unwrap();
-        assert_eq!(db.pending_messages().await.unwrap().len(), 1);
+        db.record_price(&product, price, 300).await.unwrap();
+        assert_eq!(db.changes(Some(0)).await.unwrap().changes.len(), 1);
 
         assert!(db.remove(product.id).await.unwrap());
         assert!(!db.remove(product.id).await.unwrap());
-        assert!(db.pending_messages().await.unwrap().is_empty());
+        assert!(db.changes(Some(0)).await.unwrap().changes.is_empty());
         assert_eq!(db.history(product.id).await.unwrap(), None);
 
         // A check that was under way when the product was removed.
-        db.record_price(&product, None, None, 400).await.unwrap();
+        db.record_price(&product, None, 400).await.unwrap();
         assert!(db.products().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_can_be_followed_without_gaps_or_repeats() {
+        let (db, product) = with_product(1_000).await;
+        let start = db.changes(None).await.unwrap();
+        assert!(start.changes.is_empty());
+
+        let price = Some(Price::from_cents(900));
+        db.record_price(&product, price, 300).await.unwrap();
+        let next = db.changes(Some(start.last_id)).await.unwrap();
+        let change = &next.changes[0];
+        assert_eq!((change.old, change.new), (product.price, price));
+        assert_eq!(next.changes.len(), 1);
+
+        let end = db.changes(Some(next.last_id)).await.unwrap();
+        assert!(end.changes.is_empty());
+        assert_eq!(end.last_id, next.last_id);
+    }
+
+    #[tokio::test]
+    async fn following_survives_deletions_and_new_databases() {
+        let (db, product) = with_product(1_000).await;
+        let seen = db.changes(None).await.unwrap().last_id;
+        db.remove(product.id).await.unwrap();
+
+        // Its rows are gone, but their ids must not come back.
+        let other = Product {
+            title: "PC".to_owned(),
+            price: Some(Price::from_cents(1_000)),
+        };
+        db.add(&product.url, &other, 200).await.unwrap();
+        let product = db.find(&product.url).await.unwrap().unwrap();
+        db.record_price(&product, None, 300).await.unwrap();
+        assert_eq!(db.changes(Some(seen)).await.unwrap().changes.len(), 1);
+
+        let from_another_database = db.changes(Some(999)).await.unwrap();
+        assert!(from_another_database.last_id < 999);
+    }
+
+    #[tokio::test]
+    async fn long_feeds_are_served_in_parts() {
+        let (db, mut product) = with_product(1_000).await;
+        for i in 0..150 {
+            let price = Some(Price::from_cents(2_000 + i));
+            db.record_price(&product, price, 300).await.unwrap();
+            product.price = price;
+        }
+        let first = db.changes(Some(0)).await.unwrap();
+        let second = db.changes(Some(first.last_id)).await.unwrap();
+        assert_eq!((first.changes.len(), second.changes.len()), (100, 50));
     }
 }

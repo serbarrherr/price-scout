@@ -3,25 +3,17 @@
 use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
 
 use thiserror::Error;
-use url::Url;
 
 const MIN_TOKEN_LENGTH: usize = 32;
 /// Checking more often would only get the server blocked by the stores.
 const MIN_INTERVAL_MINUTES: u64 = 30;
 
-// `Debug` is not derived on purpose: these types hold secrets.
+// `Debug` is not derived on purpose: it holds a secret.
 pub struct Config {
     pub bind: SocketAddr,
     pub database: PathBuf,
     pub api_token: String,
     pub check_interval: Duration,
-    pub ntfy: Ntfy,
-}
-
-pub struct Ntfy {
-    pub url: Url,
-    pub topic: String,
-    pub token: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -60,7 +52,7 @@ impl Config {
         Ok(Self {
             bind: optional("BIND_ADDRESS")
                 .as_deref()
-                .unwrap_or("127.0.0.1:8080")
+                .unwrap_or("127.0.0.1:9929")
                 .parse()
                 .map_err(|_| ConfigError::Invalid("BIND_ADDRESS", "use <ip>:<port>"))?,
             database: optional("DATABASE_PATH")
@@ -68,15 +60,6 @@ impl Config {
                 .into(),
             api_token,
             check_interval: Duration::from_secs(minutes * 60),
-            ntfy: Ntfy {
-                url: required("NTFY_URL")?
-                    .parse()
-                    .ok()
-                    .filter(|url: &Url| matches!(url.scheme(), "http" | "https"))
-                    .ok_or(ConfigError::Invalid("NTFY_URL", "use an http(s) URL"))?,
-                topic: required("NTFY_TOPIC")?,
-                token: optional("NTFY_TOKEN"),
-            },
         })
     }
 }
@@ -88,11 +71,7 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn read(overrides: &[(&str, &str)]) -> Result<Config, ConfigError> {
-        let defaults = [
-            ("API_TOKEN", TOKEN),
-            ("NTFY_URL", "http://ntfy"),
-            ("NTFY_TOPIC", "prices"),
-        ];
+        let defaults = [("API_TOKEN", TOKEN)];
         Config::read(|name| {
             let mut values = overrides.iter().chain(&defaults);
             values
@@ -106,7 +85,6 @@ mod tests {
         let config = read(&[]).unwrap();
         assert!(config.bind.ip().is_loopback());
         assert_eq!(config.check_interval, Duration::from_secs(4 * 60 * 60));
-        assert!(config.ntfy.token.is_none());
     }
 
     #[test]
@@ -117,8 +95,6 @@ mod tests {
             ("CHECK_INTERVAL_MINUTES", "1"),
             ("CHECK_INTERVAL_MINUTES", "often"),
             ("BIND_ADDRESS", "localhost"),
-            ("NTFY_URL", "ntfy.sh"),
-            ("NTFY_TOPIC", " "),
         ] {
             assert!(read(&[(name, value)]).is_err(), "{name}={value}");
         }

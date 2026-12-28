@@ -8,13 +8,9 @@ use std::{
 
 use tracing::{error, info, warn};
 
-use crate::{
-    db::Database,
-    fetch::ProductSource,
-    notify::{Message, Notifier},
-};
+use crate::{db::Database, fetch::ProductSource};
 
-/// How often to look for products due for a check and undelivered messages.
+/// How often to look for products due for a check.
 const TICK: Duration = Duration::from_secs(60);
 /// Pause between requests, to go easy on the stores.
 const REQUEST_DELAY: Duration = Duration::from_secs(5);
@@ -22,7 +18,6 @@ const REQUEST_DELAY: Duration = Duration::from_secs(5);
 pub struct Monitor {
     pub db: Database,
     pub source: Arc<dyn ProductSource>,
-    pub notifier: Arc<dyn Notifier>,
     pub interval: Duration,
 }
 
@@ -37,8 +32,6 @@ impl Monitor {
     }
 
     async fn tick(&self) -> Result<(), sqlx::Error> {
-        self.deliver_pending().await?;
-
         let interval = i64::try_from(self.interval.as_secs()).unwrap_or(i64::MAX);
         let due = self.db.products_due(unix_now() - interval).await?;
         let mut blocked_by = HashSet::new();
@@ -57,13 +50,11 @@ impl Monitor {
             }
             match self.source.look_up(&product.url).await {
                 Ok(found) => {
-                    let message = Message::for_change(product, found.price);
                     self.db
-                        .record_price(product, found.price, message.as_ref(), unix_now())
+                        .record_price(product, found.price, unix_now())
                         .await?;
-                    if message.is_some() {
+                    if found.price != product.price {
                         info!(product = product.id, "price changed");
-                        self.deliver_pending().await?;
                     }
                 }
                 Err(error) => {
@@ -76,18 +67,6 @@ impl Monitor {
                     }
                 }
             }
-        }
-        Ok(())
-    }
-
-    /// Sends queued notifications in order, stopping at the first failure.
-    async fn deliver_pending(&self) -> Result<(), sqlx::Error> {
-        for (id, message) in self.db.pending_messages().await? {
-            if let Err(error) = self.notifier.send(&message).await {
-                warn!(%error, "will retry the notification later");
-                break;
-            }
-            self.db.mark_delivered(id).await?;
         }
         Ok(())
     }
@@ -108,7 +87,7 @@ mod tests {
     use price_scout_core::{Price, Product, ProductUrl};
 
     use super::*;
-    use crate::{fetch::LookupError, notify::NotifyError};
+    use crate::fetch::LookupError;
 
     /// Answers every request with the same price, or refuses if there is none.
     #[derive(Default)]
@@ -129,27 +108,9 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct FakePhone {
-        offline: Mutex<bool>,
-        received: Mutex<Vec<String>>,
-    }
-
-    #[async_trait]
-    impl Notifier for FakePhone {
-        async fn send(&self, message: &Message) -> Result<(), NotifyError> {
-            if *self.offline.lock().unwrap() {
-                let error = reqwest::Client::new().get("not a url").send().await;
-                return Err(error.unwrap_err().into());
-            }
-            self.received.lock().unwrap().push(message.title.clone());
-            Ok(())
-        }
-    }
-
     /// A monitor for which every product is always due.
-    async fn monitor(products: &[&str]) -> (Monitor, Arc<FakeStore>, Arc<FakePhone>) {
-        let (store, phone) = (Arc::<FakeStore>::default(), Arc::<FakePhone>::default());
+    async fn monitor(products: &[&str]) -> (Monitor, Arc<FakeStore>) {
+        let store = Arc::<FakeStore>::default();
         let db = Database::in_memory().await.unwrap();
         for url in products {
             let product = Product {
@@ -162,48 +123,29 @@ mod tests {
         let monitor = Monitor {
             db,
             source: store.clone(),
-            notifier: phone.clone(),
             interval: Duration::ZERO,
         };
-        (monitor, store, phone)
+        (monitor, store)
     }
 
     const PC: &str = "https://www.neobyte.es/pc-1.html";
 
     #[tokio::test]
-    async fn notifies_each_change_once() {
-        let (monitor, store, phone) = monitor(&[PC]).await;
+    async fn records_each_change_once() {
+        let (monitor, store) = monitor(&[PC]).await;
         for cents in [1_000, 900, 900] {
             *store.cents.lock().unwrap() = Some(cents);
             monitor.tick().await.unwrap();
         }
-        assert_eq!(
-            *phone.received.lock().unwrap(),
-            ["Baja de precio en Neobyte"]
-        );
-    }
-
-    #[tokio::test]
-    async fn retries_notifications_until_delivered() {
-        let (monitor, store, phone) = monitor(&[PC]).await;
-        *store.cents.lock().unwrap() = Some(900);
-        *phone.offline.lock().unwrap() = true;
-        monitor.tick().await.unwrap();
-        assert!(phone.received.lock().unwrap().is_empty());
-
-        *phone.offline.lock().unwrap() = false;
-        monitor.tick().await.unwrap();
-        monitor.tick().await.unwrap();
-        assert_eq!(phone.received.lock().unwrap().len(), 1);
+        assert_eq!(monitor.db.changes(Some(0)).await.unwrap().changes.len(), 1);
     }
 
     #[tokio::test]
     async fn backs_off_from_a_store_that_refuses_requests() {
-        let (monitor, store, phone) = monitor(&[PC, "https://www.neobyte.es/pc-2.html"]).await;
+        let (monitor, store) = monitor(&[PC, "https://www.neobyte.es/pc-2.html"]).await;
         monitor.tick().await.unwrap();
 
         assert_eq!(*store.requests.lock().unwrap(), 1);
-        assert!(phone.received.lock().unwrap().is_empty());
         for product in monitor.db.products().await.unwrap() {
             assert!(product.last_error.is_some());
             assert_eq!(product.price, Some(Price::from_cents(1_000)));
@@ -212,7 +154,7 @@ mod tests {
 
     #[tokio::test]
     async fn waits_for_the_interval_before_checking_again() {
-        let (mut monitor, store, _) = monitor(&[PC]).await;
+        let (mut monitor, store) = monitor(&[PC]).await;
         monitor.interval = Duration::from_secs(3_600);
         *store.cents.lock().unwrap() = Some(1_000);
         monitor.tick().await.unwrap();
