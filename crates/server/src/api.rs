@@ -473,7 +473,7 @@ mod tests {
         let app = router(Database::in_memory().await.unwrap(), Arc::new(FakeStore));
         let (_, status) = call(&app, "GET", "/api/setup", "", "").await;
         assert_eq!(status, json!({ "needed": true }));
-        for (name, password) in [("ana", "too short"), ("a b", PASSWORD), ("", PASSWORD)] {
+        for (name, password) in [("ana", "short"), ("a b", PASSWORD), ("", PASSWORD)] {
             let body = credentials(name, password);
             assert_eq!(call(&app, "POST", "/api/setup", "", &body).await.0, 422);
         }

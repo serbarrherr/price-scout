@@ -224,7 +224,7 @@ fn check_password(password: &str) -> Result<(), ApiError> {
     if is_acceptable_password(password) {
         Ok(())
     } else {
-        Err(invalid("the password needs at least 12 characters"))
+        Err(invalid("the password needs at least 6 characters"))
     }
 }
 

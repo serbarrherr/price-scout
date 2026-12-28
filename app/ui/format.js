@@ -18,7 +18,7 @@ const errors = {
   "too many attempts, wait a minute": "Demasiados intentos. Espera un minuto.",
   "the administrator already exists": "Este servidor ya tiene administrador. Vuelve atrás e inicia sesión.",
   "the name needs 3 to 32 letters without accents, digits, dots or dashes": "El usuario necesita entre 3 y 32 letras sin acentos, números, puntos o guiones.",
-  "the password needs at least 12 characters": "La contraseña necesita al menos 12 caracteres.",
+  "the password needs at least 6 characters": "La contraseña necesita al menos 6 caracteres.",
   "the new password must be different": "La contraseña nueva debe ser distinta.",
   "the current password is wrong": "La contraseña actual no es correcta.",
   "the passwords do not match": "Las contraseñas no coinciden.",

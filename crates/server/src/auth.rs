@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
-const MIN_PASSWORD_CHARS: usize = 12;
+const MIN_PASSWORD_CHARS: usize = 6;
 const MAX_PASSWORD_BYTES: usize = 256;
 /// Each hash takes 19 MiB and a CPU core, so a flood of logins has to queue.
 const MAX_PARALLEL_HASHES: usize = 2;
@@ -228,8 +228,8 @@ mod tests {
         for name in ["", "ab", "two words", "ñandú", "a'--", &"a".repeat(33)] {
             assert_eq!(normalize_name(name), None, "{name}");
         }
-        assert!(is_acceptable_password("contraseña ok"));
-        assert!(!is_acceptable_password("eleven char"));
+        assert!(is_acceptable_password("señal1"));
+        assert!(!is_acceptable_password("señal"));
         assert!(!is_acceptable_password(&"a".repeat(257)));
     }
 
