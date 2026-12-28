@@ -25,6 +25,8 @@ const errors = {
   "the store asked for human verification": "La tienda rechazó la consulta. Prueba más tarde.",
   "skipped: the store is refusing requests": "La tienda está rechazando consultas.",
   "the product page no longer exists": "La página del producto ya no existe.",
+  "the page takes too long to process": "No se pudo leer esa página.",
+  "the page could not be processed": "No se pudo leer esa página.",
   "could not reach the store": "El servidor no pudo conectar con la tienda.",
   "no product found in the page": "No se encontró ningún producto en esa página.",
   "product found, but its price could not be located": "No se pudo leer el precio en la página.",

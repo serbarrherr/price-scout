@@ -41,6 +41,7 @@ function show(template) {
       const form = screen.querySelector("form");
       form.addEventListener("submit", (event) => {
         event.preventDefault();
+        document.activeElement.blur(); // Closes the keyboard.
         run(form.querySelector("button"), () => task(form));
       });
     },

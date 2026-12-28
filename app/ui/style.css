@@ -1,14 +1,28 @@
 :root {
   color-scheme: light dark;
-  --page: light-dark(#f4f5f7, #111213);
-  --surface: light-dark(#ffffff, #191919);
-  --text: light-dark(#191919, #efefef);
-  --muted: light-dark(#5f6368, #a3a3a3);
-  --line: light-dark(#dfe1e5, #333333);
-  --accent: light-dark(#17324d, #a9cdf0);
-  --on-accent: light-dark(#ffffff, #10263b);
-  --danger: light-dark(#b3261e, #f2b8b5);
-  --series: light-dark(#257de0, #338ced);
+  --page: #f4f5f7;
+  --surface: #ffffff;
+  --text: #191919;
+  --muted: #5f6368;
+  --line: #dfe1e5;
+  --accent: #17324d;
+  --on-accent: #ffffff;
+  --danger: #b3261e;
+  --series: #257de0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111213;
+    --surface: #191919;
+    --text: #efefef;
+    --muted: #a3a3a3;
+    --line: #333333;
+    --accent: #a9cdf0;
+    --on-accent: #10263b;
+    --danger: #f2b8b5;
+    --series: #338ced;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -24,7 +38,7 @@ body {
 main {
   max-width: 36rem;
   margin: auto;
-  padding: calc(env(safe-area-inset-top) + 1rem) 1rem calc(env(safe-area-inset-bottom) + 5rem);
+  padding: calc(env(safe-area-inset-top) + 1rem) 1rem calc(env(safe-area-inset-bottom) + 2rem);
 }
 
 h1 { margin: 0; font-size: 1.35rem; line-height: 1.25; overflow-wrap: anywhere; }
@@ -90,9 +104,10 @@ td { padding: .6rem 0; border-top: 1px solid var(--line); }
 td:last-child { text-align: right; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.75rem; }
 
+/* At the top, because the keyboard would cover the bottom. */
 #notice {
   position: fixed;
-  inset: auto 1rem calc(env(safe-area-inset-bottom) + 1rem);
+  inset: calc(env(safe-area-inset-top) + 1rem) 1rem auto;
   max-width: 34rem;
   margin: auto;
   padding: .85rem 1rem;

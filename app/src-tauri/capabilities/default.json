@@ -1,9 +1,21 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "default",
+  "description": "The interface may only open product pages of the supported stores.",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }] }
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://www.amazon.es/*" },
+        { "url": "https://amazon.es/*" },
+        { "url": "https://www.ldlc.com/*" },
+        { "url": "https://ldlc.com/*" },
+        { "url": "https://www.mediamarkt.es/*" },
+        { "url": "https://mediamarkt.es/*" },
+        { "url": "https://www.neobyte.es/*" },
+        { "url": "https://neobyte.es/*" }
+      ]
+    }
   ]
 }

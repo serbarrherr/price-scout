@@ -4,7 +4,10 @@ mod connection;
 
 use connection::Connection;
 use price_scout_client::{Client, ClientError, PricePoint, Product, parse_address};
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{
+    AppHandle, Manager, Runtime, State,
+    plugin::{Builder as PluginBuilder, TauriPlugin},
+};
 
 /// Errors reach the interface as text.
 type CommandResult<T> = Result<T, String>;
@@ -63,10 +66,20 @@ fn load_connection<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Keeps the web view on the app's own pages, as they can reach its commands.
+fn stay_in_app<R: Runtime>() -> TauriPlugin<R> {
+    PluginBuilder::new("stay-in-app")
+        .on_navigation(|_, url| {
+            url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(stay_in_app())
         .setup(|app| Ok(load_connection(app.handle())?))
         .invoke_handler(tauri::generate_handler![
             server_address,

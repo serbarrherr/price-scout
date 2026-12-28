@@ -86,10 +86,13 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
   private fun show(item: JSONObject) {
     val id = item.getInt("id")
     val body = item.getString("body")
+    val url = Uri.parse(item.getString("url"))
+    // An intent can launch any app, so only let through what we expect.
+    if (url.scheme != "https" || url.host?.removePrefix("www.") !in STORES) return
     val openStore = PendingIntent.getActivity(
       applicationContext,
       id,
-      Intent(Intent.ACTION_VIEW, Uri.parse(item.getString("url"))),
+      Intent(Intent.ACTION_VIEW, url),
       PendingIntent.FLAG_IMMUTABLE,
     )
     notifications.createNotificationChannel(
@@ -113,6 +116,7 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
   companion object {
     private const val TAG = "PriceWorker"
     private const val CHANNEL = "prices"
+    private val STORES = setOf("amazon.es", "ldlc.com", "mediamarkt.es", "neobyte.es")
     private const val TIMEOUT_MS = 15_000
     /** The shortest interval Android allows. */
     private const val INTERVAL_MINUTES = 15L
