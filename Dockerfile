@@ -1,9 +1,11 @@
-FROM rust:1-slim-trixie AS build
+FROM docker.io/library/rust:1-slim-trixie AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --package price-scout-server
 
-FROM debian:trixie-slim
+FROM docker.io/library/debian:trixie-slim
+LABEL org.opencontainers.image.source=https://github.com/serbarrherr/price-scout \
+      org.opencontainers.image.licenses=AGPL-3.0-or-later
 RUN useradd --system --uid 10001 scout && install -d -o scout /data
 COPY --from=build /src/target/release/price-scout-server /usr/local/bin/
 USER scout
