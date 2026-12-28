@@ -50,13 +50,19 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
   }
 
   private fun check(connection: JSONObject) {
+    // Missing after logging out.
+    val token = connection.optString("token").ifEmpty { return }
     val address = connection.getString("address")
     // The position only makes sense on the server it came from. Without one, the
     // server returns the current position and no notifications.
     val known = position.getString("address", null) == address
     val query = if (known) "?after=${position.getLong("last_id", 0)}" else ""
 
-    val feed = download(URL("${address}api/notifications$query"), connection.getString("token"))
+    val feed = download(URL("${address}api/notifications$query"), token)
+    if (feed == null) {
+      announceEndOfSession(token)
+      return
+    }
     val items = feed.getJSONArray("notifications")
     for (i in 0 until items.length()) show(items.getJSONObject(i))
 
@@ -66,13 +72,15 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
       .apply()
   }
 
-  private fun download(url: URL, token: String): JSONObject {
+  /** Returns null if the session is over. */
+  private fun download(url: URL, token: String): JSONObject? {
     val request = url.openConnection() as HttpURLConnection
     try {
       request.connectTimeout = TIMEOUT_MS
       request.readTimeout = TIMEOUT_MS
       request.instanceFollowRedirects = false
       request.setRequestProperty("Authorization", "Bearer $token")
+      if (request.responseCode == HttpURLConnection.HTTP_UNAUTHORIZED) return null
       if (request.responseCode != HttpURLConnection.HTTP_OK) {
         throw IOException("The server answered ${request.responseCode}")
       }
@@ -82,10 +90,22 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
     }
   }
 
-  @SuppressLint("MissingPermission") // Checked in doWork.
+  /** Otherwise the user would wait for prices that never come. Once is enough. */
+  private fun announceEndOfSession(token: String) {
+    if (position.getInt("ended_session", 0) == token.hashCode()) return
+    val openApp = PendingIntent.getActivity(
+      applicationContext,
+      0,
+      Intent(applicationContext, MainActivity::class.java),
+      PendingIntent.FLAG_IMMUTABLE,
+    )
+    val title = applicationContext.getString(R.string.session_over)
+    notify(0, title, applicationContext.getString(R.string.log_in_again), openApp)
+    position.edit().putInt("ended_session", token.hashCode()).apply()
+  }
+
   private fun show(item: JSONObject) {
     val id = item.getInt("id")
-    val body = item.getString("body")
     val url = Uri.parse(item.getString("url"))
     // An intent can launch any app, so only let through what we expect.
     if (url.scheme != "https" || url.host?.removePrefix("www.") !in STORES) return
@@ -95,6 +115,11 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
       Intent(Intent.ACTION_VIEW, url),
       PendingIntent.FLAG_IMMUTABLE,
     )
+    notify(id, item.getString("title"), item.getString("body"), openStore)
+  }
+
+  @SuppressLint("MissingPermission") // Checked in doWork.
+  private fun notify(id: Int, title: String, body: String, onTap: PendingIntent) {
     notifications.createNotificationChannel(
       NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
         .setName(applicationContext.getString(R.string.price_channel))
@@ -104,10 +129,10 @@ class PriceWorker(context: Context, parameters: WorkerParameters) : Worker(conte
       id,
       NotificationCompat.Builder(applicationContext, CHANNEL)
         .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(item.getString("title"))
+        .setContentTitle(title)
         .setContentText(body)
         .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-        .setContentIntent(openStore)
+        .setContentIntent(onTap)
         .setAutoCancel(true)
         .build(),
     )

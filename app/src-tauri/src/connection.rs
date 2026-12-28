@@ -1,4 +1,4 @@
-//! Server address and token, kept in the app's private storage.
+//! Server address and session, kept in the app's private storage.
 //!
 //! `PriceWorker.kt` reads the same file to check for notifications while the
 //! app is closed, so keep both in step.
@@ -9,13 +9,28 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use price_scout_client::{Client, parse_address};
+use price_scout_client::{Client, ClientError, Session, User, parse_address};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
     address: String,
+    /// Without it, the address only saves typing it again to log in.
+    #[serde(flatten)]
+    session: Option<SavedSession>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedSession {
     token: String,
+    user: User,
+}
+
+/// What the interface needs to know. The token never reaches it.
+#[derive(Serialize)]
+pub struct Status {
+    address: String,
+    user: Option<User>,
 }
 
 pub struct Connection {
@@ -34,36 +49,61 @@ impl Connection {
         }
     }
 
-    pub fn address(&self) -> Option<String> {
-        self.lock().as_ref().map(|saved| saved.address.clone())
+    pub fn status(&self) -> Option<Status> {
+        self.lock().as_ref().map(|saved| Status {
+            address: saved.address.clone(),
+            user: saved.session.as_ref().map(|session| session.user.clone()),
+        })
     }
 
-    pub fn client(&self) -> Result<Client, String> {
-        let saved = self.lock().clone().ok_or("not connected")?;
-        parse_address(&saved.address)
-            .and_then(|address| Client::new(address, &saved.token))
-            .map_err(|error| error.to_string())
-    }
-
-    pub fn save(&self, address: &impl ToString, token: &str) -> Result<(), String> {
-        let saved = Saved {
-            address: address.to_string(),
-            token: token.to_owned(),
+    pub fn client(&self) -> Result<Client, ClientError> {
+        let saved = self.lock().clone();
+        let Some(Saved {
+            address,
+            session: Some(session),
+        }) = saved
+        else {
+            return Err(ClientError::Unauthorized);
         };
-        self.write(&saved)
-            .map_err(|_| "could not save the connection")?;
-        *self.lock() = Some(saved);
-        Ok(())
+        Client::new(parse_address(&address)?, session.token)
     }
 
-    pub fn forget(&self) -> Result<(), String> {
-        match fs::remove_file(&self.file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err("could not delete the connection".to_owned());
-            }
-            _ => {}
+    pub fn start(&self, address: &impl ToString, session: Session) -> Result<(), String> {
+        self.save(Saved {
+            address: address.to_string(),
+            session: Some(SavedSession {
+                token: session.token,
+                user: session.user,
+            }),
+        })
+    }
+
+    /// Notes that the user no longer has a temporary password.
+    pub fn password_changed(&self) -> Result<(), String> {
+        let saved = self.lock().clone();
+        let Some(mut saved) = saved else {
+            return Ok(());
+        };
+        if let Some(session) = &mut saved.session {
+            session.user.must_change_password = false;
         }
-        *self.lock() = None;
+        self.save(saved)
+    }
+
+    /// Forgets the session but not the address.
+    pub fn end(&self) -> Result<(), String> {
+        let saved = self.lock().clone();
+        let Some(mut saved) = saved else {
+            return Ok(());
+        };
+        saved.session = None;
+        self.save(saved)
+    }
+
+    fn save(&self, saved: Saved) -> Result<(), String> {
+        self.write(&saved)
+            .map_err(|_| "could not save the session")?;
+        *self.lock() = Some(saved);
         Ok(())
     }
 

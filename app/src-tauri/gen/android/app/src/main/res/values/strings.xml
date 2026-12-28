@@ -2,4 +2,6 @@
     <string name="app_name">Price Scout</string>
     <string name="main_activity_title">Price Scout</string>
     <string name="price_channel">Cambios de precio</string>
+    <string name="session_over">La sesión ha terminado</string>
+    <string name="log_in_again">Entra de nuevo para seguir recibiendo avisos.</string>
 </resources>

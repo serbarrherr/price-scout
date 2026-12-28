@@ -46,7 +46,7 @@ h2 { margin: 1.75rem 0 .5rem; font-size: 1rem; }
 
 header, footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 header { margin-bottom: 1rem; }
-footer { margin-top: 2rem; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+footer { flex-wrap: wrap; margin-top: 2rem; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
 
 form { display: grid; gap: 1rem; margin: 1.25rem 0; }
 label { display: grid; gap: .35rem; font-weight: 600; }
@@ -69,7 +69,14 @@ button:disabled { opacity: .55; }
 .danger { color: var(--danger); }
 .quiet { padding: .75rem 0; color: var(--accent); font-weight: 600; text-decoration: none; }
 
-.products { margin: 0; padding: 0; list-style: none; }
+nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.25rem; }
+
+.products, .users { margin: 0; padding: 0; list-style: none; }
+.users li { padding: .9rem 0 .25rem; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.users .actions { gap: 0 1.25rem; margin: 0; }
+.users .danger { padding: 0; }
+.secret { padding: .85rem 1rem; border-radius: .6rem; background: var(--surface); }
+.secret code { display: block; margin: .35rem 0; font-size: 1.35rem; user-select: all; }
 .products a {
   display: grid;
   grid-template-columns: 1fr auto;

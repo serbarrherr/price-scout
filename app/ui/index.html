@@ -12,19 +12,87 @@
     <main id="screen"></main>
     <p id="notice" role="status" hidden></p>
 
-    <template id="connect-screen">
-      <h1>Conecta con tu servidor</h1>
+    <template id="login-screen">
+      <h1>Inicia sesión</h1>
       <form>
-        <label>Dirección
+        <label>Dirección del servidor
           <input name="address" inputmode="url" autocapitalize="off" autocomplete="off"
                  spellcheck="false" placeholder="equipo.tu-red.ts.net" required>
         </label>
-        <label>Token
-          <input name="token" type="password" autocomplete="off" required>
-          <small>El valor de API_TOKEN en el archivo .env del servidor.</small>
+        <label>Usuario
+          <input name="username" autocapitalize="off" autocomplete="username" spellcheck="false" required>
         </label>
-        <button class="primary">Conectar</button>
+        <label>Contraseña
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button class="primary">Entrar</button>
       </form>
+    </template>
+
+    <template id="setup-screen">
+      <header><button class="quiet" data-action="back">‹ Volver</button></header>
+      <h1>Crea la cuenta de administrador</h1>
+      <p>El servidor <b data-field="server"></b> es nuevo. Con esta cuenta podrás dar acceso a otras personas.</p>
+      <form>
+        <label>Usuario
+          <input name="username" autocapitalize="off" autocomplete="username" spellcheck="false" required>
+        </label>
+        <label>Contraseña
+          <input name="password" type="password" autocomplete="new-password" minlength="12" required>
+          <small>Al menos 12 caracteres.</small>
+        </label>
+        <label>Repite la contraseña
+          <input name="repeated" type="password" autocomplete="new-password" required>
+        </label>
+        <button class="primary">Crear cuenta</button>
+      </form>
+    </template>
+
+    <template id="password-screen">
+      <header><a class="quiet" href="#/">‹ Productos</a></header>
+      <h1>Cambia tu contraseña</h1>
+      <p data-field="reason" hidden>La que tienes es temporal. Elige una que solo conozcas tú.</p>
+      <form>
+        <label>Contraseña actual
+          <input name="current" type="password" autocomplete="current-password" required>
+        </label>
+        <label>Contraseña nueva
+          <input name="password" type="password" autocomplete="new-password" minlength="12" required>
+          <small>Al menos 12 caracteres. Se cerrará la sesión en tus otros dispositivos.</small>
+        </label>
+        <label>Repite la contraseña nueva
+          <input name="repeated" type="password" autocomplete="new-password" required>
+        </label>
+        <button class="primary">Cambiar contraseña</button>
+      </form>
+    </template>
+
+    <template id="users-screen">
+      <header><a class="quiet" href="#/">‹ Productos</a></header>
+      <h1>Usuarios</h1>
+      <form>
+        <label>Nombre del usuario nuevo
+          <input name="username" autocapitalize="off" autocomplete="off" spellcheck="false" required>
+        </label>
+        <button class="primary">Crear usuario</button>
+      </form>
+      <p class="secret" role="status" hidden>
+        Contraseña temporal de <b data-field="name"></b>: <code data-field="password"></code>
+        <small>Apúntala ahora, no se volverá a mostrar. Tendrá que cambiarla al entrar.</small>
+      </p>
+      <ul class="users"></ul>
+    </template>
+
+    <template id="user-row">
+      <li>
+        <b class="name"></b>
+        <span class="detail"></span>
+        <div class="actions">
+          <button class="quiet" data-action="reset">Nueva contraseña</button>
+          <button class="quiet" data-action="access"></button>
+          <button class="danger" data-action="remove">Borrar</button>
+        </div>
+      </li>
     </template>
 
     <template id="list-screen">
@@ -42,8 +110,12 @@
       <ul class="products"></ul>
       <p class="empty" hidden>Aún no sigues ningún producto. Pega un enlace para empezar.</p>
       <footer>
-        <span data-field="server"></span>
-        <button class="quiet" data-action="disconnect">Desconectar</button>
+        <span data-field="account"></span>
+        <nav>
+          <a class="quiet" href="#/users" data-field="users" hidden>Usuarios</a>
+          <a class="quiet" href="#/password">Contraseña</a>
+          <button class="quiet" data-action="logout">Cerrar sesión</button>
+        </nav>
       </footer>
     </template>
 
