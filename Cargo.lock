@@ -1375,6 +1375,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
+name = "price-scout-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "price-scout-core",
+ "price-scout-server",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "price-scout-core"
 version = "0.1.0"
 dependencies = [
