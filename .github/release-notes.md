@@ -1,20 +1,20 @@
 ## What's new
 
-- **User accounts.** Log in with a user name and password instead of the API token.
-  The app creates the administrator the first time it connects to a server.
-- **User management.** The administrator adds people from the app, resets their
-  passwords and blocks or deletes them.
-- **Separate lists.** Everyone follows their own products and is only notified about
-  those.
-- **Simpler setup.** The server starts with just `compose.yaml`; `.env` is optional.
+- **Remove from the list.** Each product has a button to remove it, without opening
+  it first.
+- **Lasting failures are announced.** If the price of a product cannot be read for
+  over a day, you get a notification, and the app shows since when.
+- **Fairer checks.** A product that a store refuses no longer keeps the others from
+  that store from being checked.
+- **Safer updates.** The `latest` server image now changes only with releases.
 
-## Updating from v0.1.0
+## Updating from v0.2.0
 
-Update the server and the app together, as neither works with the older version of
-the other. Back up the server's data first: v0.1.0 cannot open it once updated.
+Back up the server's data first: v0.2.0 cannot open it once updated. Update the
+server and then the app. They also work with v0.2.0 of the other, without the news.
 
-Create the administrator right after updating. The products you had, with their
-history, become theirs. `API_TOKEN` is no longer used and can be deleted from `.env`.
+From v0.1.0, read the
+[notes of v0.2.0](https://github.com/serbarrherr/price-scout/releases/tag/v0.2.0) too.
 
 ## Files
 
