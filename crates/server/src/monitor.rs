@@ -14,6 +14,10 @@ use crate::{db::Database, fetch::ProductSource};
 const TICK: Duration = Duration::from_secs(60);
 /// Pause between requests, to go easy on the stores.
 const REQUEST_DELAY: Duration = Duration::from_secs(5);
+/// How long a product has to fail before its followers are told. Stores have bad
+/// moments, so with long intervals it also takes a few checks in a row.
+const OUTAGE: Duration = Duration::from_secs(24 * 60 * 60);
+const OUTAGE_CHECKS: u32 = 3;
 
 pub struct Monitor {
     pub db: Database,
@@ -32,17 +36,15 @@ impl Monitor {
     }
 
     async fn tick(&self) -> Result<(), sqlx::Error> {
-        let interval = i64::try_from(self.interval.as_secs()).unwrap_or(i64::MAX);
-        let due = self.db.products_due(unix_now() - interval).await?;
+        let before = unix_now() - seconds(self.interval);
+        let due = self.db.products_due(before).await?;
         let mut blocked_by = HashSet::new();
 
         for (i, product) in due.iter().enumerate() {
             // Once a store turns us away, leave it alone until the next round.
             if blocked_by.contains(&product.store()) {
                 let reason = "skipped: the store is refusing requests";
-                self.db
-                    .record_failure(product.id, reason, unix_now())
-                    .await?;
+                self.db.record_skip(product.id, reason, unix_now()).await?;
                 continue;
             }
             if i > 0 {
@@ -68,15 +70,21 @@ impl Monitor {
                 }
             }
         }
+        if !due.is_empty() {
+            let outage = OUTAGE.max(self.interval * OUTAGE_CHECKS);
+            self.db.record_outages(unix_now() - seconds(outage)).await?;
+        }
         Ok(())
     }
 }
 
+fn seconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+}
+
 pub fn unix_now() -> i64 {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    seconds(elapsed.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -155,6 +163,15 @@ mod tests {
             assert!(product.last_error.is_some());
             assert_eq!(product.price, Some(Price::from_cents(1_000)));
         }
+    }
+
+    #[tokio::test]
+    async fn a_refused_product_does_not_hold_up_the_rest() {
+        let (monitor, _) = monitor(&[PC, "https://www.neobyte.es/pc-2.html"]).await;
+        monitor.tick().await.unwrap();
+        // The first was refused and the second skipped, so now it goes first.
+        let due = monitor.db.products_due(i64::MAX).await.unwrap();
+        assert_eq!(due.iter().map(|p| p.id).collect::<Vec<_>>(), [2, 1]);
     }
 
     #[tokio::test]

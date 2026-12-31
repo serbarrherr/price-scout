@@ -69,7 +69,8 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$GITHUB_SHA-$ARCH"
 
-  # Joins both architectures under a single tag.
+  # Joins both architectures under a single tag. It is not "latest", which only
+  # releases move: the server must not get ahead of the app people have installed.
   publish:
     if: github.event_name == 'push'
     needs: image
@@ -81,5 +82,5 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create --tag "$IMAGE:latest" \
+          docker buildx imagetools create --tag "$IMAGE:main" \
             "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"

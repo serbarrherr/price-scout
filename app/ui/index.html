@@ -120,11 +120,14 @@
     </template>
 
     <template id="product-row">
-      <li><a>
-        <span class="title"></span>
-        <span class="price"></span>
-        <span class="detail"></span>
-      </a></li>
+      <li>
+        <a>
+          <span class="title"></span>
+          <span class="price"></span>
+          <span class="detail"></span>
+        </a>
+        <button class="danger" data-action="remove">Eliminar</button>
+      </li>
     </template>
 
     <template id="detail-screen">
@@ -137,7 +140,7 @@
       <table><tbody></tbody></table>
       <div class="actions">
         <button class="primary" data-action="open">Ver en la tienda</button>
-        <button class="danger" data-action="remove">Dejar de seguir</button>
+        <button class="danger" data-action="remove">Eliminar de la lista</button>
       </div>
     </template>
   </body>

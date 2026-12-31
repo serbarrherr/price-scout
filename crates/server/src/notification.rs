@@ -3,7 +3,7 @@
 use price_scout_core::Price;
 use serde::Serialize;
 
-use crate::db::Change;
+use crate::db::{Change, Outage};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notification {
@@ -37,6 +37,37 @@ impl Notification {
             body: format!("{}\n{detail}", change.title),
             url: change.url.as_str().to_owned(),
         })
+    }
+
+    /// Describes products whose price cannot be read, in one notification per
+    /// store: when a store turns us away, all of its products fail at once.
+    pub fn for_outages(outages: &[Outage]) -> Vec<Self> {
+        let mut by_store: Vec<(&Outage, usize)> = Vec::new();
+        for outage in outages {
+            let store = outage.url.store();
+            match by_store.iter_mut().find(|(o, _)| o.url.store() == store) {
+                Some((_, count)) => *count += 1,
+                None => by_store.push((outage, 1)),
+            }
+        }
+        by_store
+            .into_iter()
+            .map(|(first, count)| {
+                let what = match count {
+                    1 => first.title.clone(),
+                    _ => format!("{count} productos"),
+                };
+                Self {
+                    id: first.id,
+                    title: format!("Sin precios nuevos de {}", first.url.store()),
+                    body: format!(
+                        "{what}\nHace más de un día que no se puede leer el precio. \
+                         El que ves en la app puede estar anticuado."
+                    ),
+                    url: first.url.as_str().to_owned(),
+                }
+            })
+            .collect()
     }
 }
 
@@ -79,6 +110,24 @@ mod tests {
 
         let back = notification(None, Some(1_000)).unwrap();
         assert_eq!(back.title, "Vuelve a estar disponible en Neobyte");
+    }
+
+    #[test]
+    fn groups_outages_by_store() {
+        let outage = |id, url| Outage {
+            id,
+            url: ProductUrl::parse(url).unwrap(),
+            title: format!("PC {id}"),
+        };
+        let notifications = Notification::for_outages(&[
+            outage(1, "https://www.neobyte.es/pc-1.html"),
+            outage(2, "https://www.ldlc.com/es-es/ficha/PB2.html"),
+            outage(3, "https://www.neobyte.es/pc-3.html"),
+        ]);
+        assert_eq!(notifications.len(), 2);
+        assert_eq!(notifications[0].title, "Sin precios nuevos de Neobyte");
+        assert!(notifications[0].body.starts_with("2 productos\n"));
+        assert!(notifications[1].body.starts_with("PC 2\n"));
     }
 
     #[test]

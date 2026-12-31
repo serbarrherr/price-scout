@@ -23,6 +23,8 @@ pub struct TrackedProduct {
     pub checked_at: i64,
     /// Why the last check failed, if it did.
     pub last_error: Option<String>,
+    /// First of the failed checks in a row, if the last one failed.
+    pub failing_since: Option<i64>,
 }
 
 impl TrackedProduct {
@@ -47,11 +49,21 @@ pub struct Change {
     pub new: Option<Price>,
 }
 
-/// Changes after a given point. Asking again from `last_id` continues the feed.
+/// A product whose price has not been readable for a long time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outage {
+    pub id: i64,
+    pub url: ProductUrl,
+    pub title: String,
+}
+
+/// News after a given point. Asking again from `last_id` continues the feed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Changes {
     pub last_id: i64,
     pub changes: Vec<Change>,
+    /// Those still going on.
+    pub outages: Vec<Outage>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -85,6 +97,7 @@ struct ProductRow {
     price_cents: Option<i64>,
     checked_at: i64,
     last_error: Option<String>,
+    failing_since: Option<i64>,
 }
 
 impl TryFrom<ProductRow> for TrackedProduct {
@@ -98,6 +111,7 @@ impl TryFrom<ProductRow> for TrackedProduct {
             price: row.price_cents.map(price_from_sql).transpose()?,
             checked_at: row.checked_at,
             last_error: row.last_error,
+            failing_since: row.failing_since,
         })
     }
 }
@@ -133,7 +147,7 @@ const SELECT_CHANGES: &str = "
 macro_rules! select_products {
     ($rest:literal) => {
         concat!(
-            "SELECT id, url, title, checked_at, last_error,
+            "SELECT id, url, title, checked_at, last_error, failing_since,
                     (SELECT price_cents FROM price_history
                      WHERE product_id = products.id ORDER BY id DESC LIMIT 1) AS price_cents
              FROM products ",
@@ -186,9 +200,10 @@ impl Database {
         rows.into_iter().map(TryInto::try_into).collect()
     }
 
-    /// Products not checked since `before`, the most outdated first.
+    /// Products not checked since `before`. Those whose page was requested longest
+    /// ago go first, so one that makes the store refuse cannot hold up the rest.
     pub async fn products_due(&self, before: i64) -> Result<Vec<TrackedProduct>, sqlx::Error> {
-        let query = select_products!("WHERE checked_at <= ? ORDER BY checked_at, id");
+        let query = select_products!("WHERE checked_at <= ? ORDER BY requested_at, id");
         let rows: Vec<ProductRow> = sqlx::query_as(query)
             .bind(before)
             .fetch_all(&self.pool)
@@ -233,11 +248,12 @@ impl Database {
         let price = product.price.map(price_to_sql).transpose()?;
         let mut tx = self.pool.begin().await?;
         let id: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO products (url, title, checked_at) VALUES (?, ?, ?)
+            "INSERT INTO products (url, title, checked_at, requested_at) VALUES (?, ?, ?, ?)
              ON CONFLICT (url) DO NOTHING RETURNING id",
         )
         .bind(url.as_str())
         .bind(&product.title)
+        .bind(now)
         .bind(now)
         .fetch_optional(&mut *tx)
         .await?;
@@ -309,16 +325,24 @@ impl Database {
         now: i64,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let updated =
-            sqlx::query("UPDATE products SET checked_at = ?, last_error = NULL WHERE id = ?")
-                .bind(now)
-                .bind(product.id)
-                .execute(&mut *tx)
-                .await?;
+        let updated = sqlx::query(
+            "UPDATE products
+             SET checked_at = ?, requested_at = ?, last_error = NULL, failing_since = NULL
+             WHERE id = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(product.id)
+        .execute(&mut *tx)
+        .await?;
         // The product may have been removed while its page was downloading.
         if updated.rows_affected() == 0 {
             return Ok(());
         }
+        sqlx::query("DELETE FROM outages WHERE product_id = ?")
+            .bind(product.id)
+            .execute(&mut *tx)
+            .await?;
         if price != product.price {
             let price = price.map(price_to_sql).transpose()?;
             insert_price(&mut tx, product.id, price, now).await?;
@@ -328,16 +352,52 @@ impl Database {
 
     /// Saves a failed check, leaving the last known price untouched.
     pub async fn record_failure(&self, id: i64, error: &str, now: i64) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE products SET checked_at = ?, last_error = ? WHERE id = ?")
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE products SET requested_at = ? WHERE id = ?")
             .bind(now)
-            .bind(error)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        mark_failed(&mut tx, id, error, now).await?;
+        tx.commit().await
     }
 
-    /// Changes recorded after `after` in what a user follows, oldest first. Without
+    /// Saves a check that was not even tried. To followers it is one more failure.
+    pub async fn record_skip(&self, id: i64, reason: &str, now: i64) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        mark_failed(&mut tx, id, reason, now).await?;
+        tx.commit().await
+    }
+
+    /// Announces, once each, the products that have been failing since `before`.
+    pub async fn record_outages(&self, before: i64) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let failing: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM products
+             WHERE failing_since <= ? AND id NOT IN (SELECT product_id FROM outages)
+             ORDER BY id",
+        )
+        .bind(before)
+        .fetch_all(&mut *tx)
+        .await?;
+        for product_id in failing {
+            // Every product has a price, so the sequence is already there.
+            let id: i64 = sqlx::query_scalar(
+                "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'price_history'
+                 RETURNING seq",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query("INSERT INTO outages (id, product_id) VALUES (?, ?)")
+                .bind(id)
+                .bind(product_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+
+    /// News recorded after `after` in what a user follows, oldest first. Without
     /// a starting point it returns none, only the point from which to go on.
     pub async fn changes(&self, user_id: i64, after: Option<i64>) -> Result<Changes, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
@@ -352,6 +412,7 @@ impl Database {
             return Ok(Changes {
                 last_id: newest,
                 changes: Vec::new(),
+                outages: Vec::new(),
             });
         };
         let rows: Vec<ChangeRow> = sqlx::query_as(SELECT_CHANGES)
@@ -368,8 +429,52 @@ impl Database {
             Some(last) if changes.len() == MAX_CHANGES => last.id,
             _ => newest,
         };
-        Ok(Changes { last_id, changes })
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT outages.id, url, title
+             FROM outages
+             JOIN products ON products.id = outages.product_id
+             JOIN follows ON follows.product_id = outages.product_id
+             WHERE outages.id > since AND user_id = ? AND outages.id > ? AND outages.id <= ?
+             ORDER BY outages.id",
+        )
+        .bind(user_id)
+        .bind(after)
+        .bind(last_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let outages = rows
+            .into_iter()
+            .map(|(id, url, title)| {
+                let url = ProductUrl::parse(&url).map_err(decode)?;
+                Ok(Outage { id, url, title })
+            })
+            .collect::<Result<_, sqlx::Error>>()?;
+        Ok(Changes {
+            last_id,
+            changes,
+            outages,
+        })
     }
+}
+
+async fn mark_failed(
+    tx: &mut sqlx::SqliteConnection,
+    id: i64,
+    error: &str,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE products
+         SET checked_at = ?, last_error = ?, failing_since = COALESCE(failing_since, ?)
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(error)
+    .bind(now)
+    .bind(id)
+    .execute(tx)
+    .await?;
+    Ok(())
 }
 
 async fn insert_price(
@@ -443,6 +548,37 @@ mod tests {
         assert_eq!(failed.last_error.as_deref(), Some("blocked"));
         assert!(db.products_due(299).await.unwrap().is_empty());
         assert_eq!(db.products_due(300).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn long_outages_are_announced_once() {
+        let (db, product) = with_product(1_000).await;
+        let start = db.changes(ANA, None).await.unwrap().last_id;
+        db.record_failure(product.id, "blocked", 300).await.unwrap();
+        db.record_skip(product.id, "skipped", 400).await.unwrap();
+        assert_eq!(db.products(ANA).await.unwrap()[0].failing_since, Some(300));
+
+        db.record_outages(299).await.unwrap();
+        let feed = db.changes(ANA, Some(start)).await.unwrap();
+        assert!(feed.outages.is_empty());
+
+        db.record_outages(300).await.unwrap();
+        db.record_outages(300).await.unwrap();
+        let feed = db.changes(ANA, Some(start)).await.unwrap();
+        assert_eq!((feed.outages.len(), feed.changes.len()), (1, 0));
+        let next = db.changes(ANA, Some(feed.last_id)).await.unwrap();
+        assert!(next.outages.is_empty());
+
+        // Once it works again there is nothing to tell, until it fails again.
+        let price = Some(Price::from_cents(900));
+        db.record_price(&product, price, 500).await.unwrap();
+        assert_eq!(db.products(ANA).await.unwrap()[0].failing_since, None);
+        let feed = db.changes(ANA, Some(start)).await.unwrap();
+        assert_eq!((feed.outages.len(), feed.changes.len()), (0, 1));
+        db.record_failure(product.id, "blocked", 600).await.unwrap();
+        db.record_outages(600).await.unwrap();
+        let feed = db.changes(ANA, Some(feed.last_id)).await.unwrap();
+        assert_eq!(feed.outages.len(), 1);
     }
 
     #[tokio::test]
