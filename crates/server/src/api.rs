@@ -168,6 +168,7 @@ struct ProductView {
     price_cents: Option<Price>,
     checked_at: i64,
     last_error: Option<String>,
+    failing_since: Option<i64>,
 }
 
 impl From<TrackedProduct> for ProductView {
@@ -180,6 +181,7 @@ impl From<TrackedProduct> for ProductView {
             price_cents: product.price,
             checked_at: product.checked_at,
             last_error: product.last_error,
+            failing_since: product.failing_since,
         }
     }
 }
@@ -265,13 +267,15 @@ async fn notifications(
     Query(position): Query<FeedPosition>,
 ) -> Result<Json<Feed>, ApiError> {
     let feed = api.db.changes(user.id, position.after).await?;
+    let mut notifications: Vec<_> = feed
+        .changes
+        .iter()
+        .filter_map(Notification::for_change)
+        .collect();
+    notifications.extend(Notification::for_outages(&feed.outages));
     Ok(Json(Feed {
         last_id: feed.last_id,
-        notifications: feed
-            .changes
-            .iter()
-            .filter_map(Notification::for_change)
-            .collect(),
+        notifications,
     }))
 }
 

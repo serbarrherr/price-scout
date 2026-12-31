@@ -54,11 +54,25 @@ function show(template) {
   };
 }
 
+/** Warns that the price shown is from before the checks began to fail. */
+function staleness({ failing_since: since }) {
+  // Servers before v0.2.1 do not tell.
+  return since ? ` · Sin precio nuevo desde el ${format.dateTime(since)}` : "";
+}
+
+/** Returns whether the user went ahead. */
+async function removeProduct(product) {
+  const question = `¿Eliminar «${product.title}» de tu lista? Si nadie más lo sigue, se borrará su historial.`;
+  if (!confirm(question)) return false;
+  await invoke("remove_product", { id: product.id });
+  return true;
+}
+
 function describeCheck(node, product) {
   const failed = product.last_error !== null;
   node.classList.toggle("failed", failed);
   node.textContent = failed
-    ? `${format.store(product.store)} · ${format.error(product.last_error)}`
+    ? `${format.store(product.store)} · ${format.error(product.last_error)}${staleness(product)}`
     : `${format.store(product.store)} · Revisado el ${format.dateTime(product.checked_at)}`;
 }
 
@@ -182,12 +196,19 @@ async function usersScreen() {
   await run(null, refresh);
 }
 
-function productRow(product) {
+function productRow(product, refresh) {
   const row = document.querySelector("#product-row").content.cloneNode(true);
   row.querySelector("a").href = `#/product/${product.id}`;
   row.querySelector(".title").textContent = product.title;
   row.querySelector(".price").textContent = format.price(product.price_cents);
   describeCheck(row.querySelector(".detail"), product);
+  const remove = row.querySelector("button");
+  remove.setAttribute("aria-label", `Eliminar ${product.title}`);
+  remove.addEventListener("click", () =>
+    run(remove, async () => {
+      if (await removeProduct(product)) await refresh();
+    }),
+  );
   return row;
 }
 
@@ -201,7 +222,7 @@ async function listScreen({ address, user }) {
     const list = view.find(".products");
     // The user may have moved to another screen in the meantime.
     if (!list) return;
-    list.replaceChildren(...products.map(productRow));
+    list.replaceChildren(...products.map((product) => productRow(product, refresh)));
     view.find(".empty").hidden = products.length > 0;
   }
   view.on("refresh", refresh);
@@ -237,9 +258,7 @@ async function detailScreen(id) {
   }
   view.on("open", () => openUrl(product.url));
   view.on("remove", async () => {
-    if (!confirm("¿Dejar de seguir este producto?")) return;
-    await invoke("remove_product", { id });
-    location.hash = "#/";
+    if (await removeProduct(product)) location.hash = "#/";
   });
 }
 

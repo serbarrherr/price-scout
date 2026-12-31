@@ -35,7 +35,8 @@ Some decisions worth pointing out:
 - **Exact prices.** Amounts are integer cents, so rounding never looks like a
   price change.
 - **No false alarms.** A blocked request or a redesigned page is recorded as a
-  failed check. It never overwrites the last known price.
+  failed check. It never overwrites the last known price, and followers are told
+  if it goes on for more than a day.
 - **No lost notifications.** The app asks for everything after the last change it
   saw, so nothing is missed while the phone is offline. No third-party push
   service is involved.

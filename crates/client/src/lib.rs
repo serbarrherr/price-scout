@@ -38,6 +38,8 @@ pub struct Product {
     pub price_cents: Option<u64>,
     pub checked_at: i64,
     pub last_error: Option<String>,
+    /// First of the failed checks in a row, if the last one failed.
+    pub failing_since: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
